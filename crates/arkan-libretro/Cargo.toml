@@ -1,0 +1,11 @@
+[package]
+name = "arkan-libretro"
+description = "Frontend libretro mínimo: carrega um core, roda frames, coleta vídeo/áudio e faz save states."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libloading = "0.8"
+thiserror = "1"

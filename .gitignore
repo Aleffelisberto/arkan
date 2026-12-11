@@ -1,0 +1,11 @@
+/target
+/cores
+/arkan-data
+*.sfc
+*.smc
+*.bin
+*.cue
+*.chd
+*.iso
+*.ppm
+.DS_Store

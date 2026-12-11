@@ -1,0 +1,23 @@
+[package]
+name = "arkan-run"
+description = "Prova de conceito: roda um core libretro numa janela nativa (wgpu), com áudio, controle e save states."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["audio", "gamepad"]
+# No Linux, "audio" precisa de libasound2-dev e "gamepad" de libudev-dev.
+audio = ["dep:cpal"]
+gamepad = ["dep:gilrs"]
+
+[dependencies]
+arkan-libretro = { path = "../arkan-libretro" }
+anyhow = "1"
+pico-args = "0.5"
+pollster = "0.3"
+winit = "0.30"
+wgpu = "22"
+cpal = { version = "0.15", optional = true }
+gilrs = { version = "0.11", optional = true }
