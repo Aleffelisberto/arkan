@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Dependências do Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+
+      - name: Testes
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release -p arkan-run
+
+      - name: Roda o bsnes com a ROM de teste (sem janela)
+        run: |
+          scripts/fetch-core.sh bsnes cores
+          python3 scripts/make-test-rom.py arkan-test.sfc
+          EXT=$([ "$RUNNER_OS" = "macOS" ] && echo dylib || echo so)
+          ./target/release/arkan-run --core cores/bsnes_libretro.$EXT --probe
+          ./target/release/arkan-run --core cores/bsnes_libretro.$EXT --rom arkan-test.sfc --headless 120
