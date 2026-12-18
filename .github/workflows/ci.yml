@@ -23,8 +23,18 @@ jobs:
       - name: Testes
         run: cargo test --workspace
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/hub/package-lock.json
+
+      - name: Interface do hub
+        working-directory: apps/hub
+        run: npm ci && npm run check && npm run build
+
       - name: Build
-        run: cargo build --release -p arkan-run
+        run: cargo build --release -p arkan-run -p arkan-hub
 
       - name: Roda o bsnes com a ROM de teste (sem janela)
         run: |
