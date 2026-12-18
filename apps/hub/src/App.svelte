@@ -54,6 +54,7 @@
   // ---------------------------------------------------------------- estado
   let lastErr: string | null = null
   let wasPlaying: { id: string; title: string } | null = null
+  let addedSeq: number | null = null
 
   function say(msg: string, err = false) {
     const id = Date.now()
@@ -74,6 +75,12 @@
         say(s.error, true)
       }
       lastErr = s.error
+      if (addedSeq !== null && s.added.seq !== addedSeq && s.added.titles.length) {
+        const t = s.added.titles
+        snd('ok')
+        say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
+      }
+      addedSeq = s.added.seq
       wasPlaying = s.playing
       st = s
     } catch {
@@ -149,6 +156,12 @@
     try {
       const s = await api.launch(g.id)
       lastErr = s.error
+      if (addedSeq !== null && s.added.seq !== addedSeq && s.added.titles.length) {
+        const t = s.added.titles
+        snd('ok')
+        say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
+      }
+      addedSeq = s.added.seq
       wasPlaying = s.playing
       st = s
     } catch (e) {
@@ -653,7 +666,7 @@
               <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, N64 e GBA dentro dela</div><span class="val">+</span>
             </button>
             <button class="opt" data-f onclick={rescan}>
-              <div><b>Procurar jogos de novo</b>depois de copiar jogos novos para as pastas</div><span class="val">{games.length} {games.length == 1 ? 'jogo' : 'jogos'}</span>
+              <div><b>Procurar jogos de novo</b>o Arkan já olha as pastas sozinho; use se algo não aparecer</div><span class="val">{games.length} {games.length == 1 ? 'jogo' : 'jogos'}</span>
             </button>
             <button class="opt" class:danger={confirmClear} data-f onclick={clearLib} onblur={() => (confirmClear = false)}>
               <div><b>Esvaziar biblioteca</b>esquece as pastas; arquivos, saves e tempo de jogo ficam no disco</div>

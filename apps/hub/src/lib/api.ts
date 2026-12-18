@@ -30,6 +30,8 @@ export interface State {
   version: string
   ra: { username: string; score: number } | null
   cores: Record<Console, boolean>
+  /** jogos que apareceram sozinhos nas pastas; avisar quando seq muda */
+  added: { seq: number; titles: string[] }
   ps1_bios: string | null
 }
 

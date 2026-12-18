@@ -57,6 +57,9 @@ struct Hub {
     playing: Option<Playing>,
     /// Último erro ao abrir um jogo (mostrado na interface).
     last_error: Option<String>,
+    /// Jogos que apareceram sozinhos nas pastas: (contador, títulos). A interface avisa
+    /// quando o contador muda.
+    added: (u64, Vec<String>),
 }
 
 fn now() -> u64 {
@@ -67,7 +70,7 @@ impl Hub {
     fn load(data: PathBuf) -> Self {
         let config = read_json(&data.join("config.json")).unwrap_or_default();
         let stats = read_json(&data.join("stats.json")).unwrap_or_default();
-        let mut h = Hub { data, config, stats, games: vec![], playing: None, last_error: None };
+        let mut h = Hub { data, config, stats, games: vec![], playing: None, last_error: None, added: (0, vec![]) };
         h.rescan();
         h
     }
@@ -132,7 +135,70 @@ impl Hub {
             // só o nome e os pontos: o token nunca sai do servidor local
             "ra": arkan_cheevos::Account::load(&self.data).map(|a| serde_json::json!({"username": a.username, "score": a.score})),
             "error": self.last_error,
+            "added": {"seq": self.added.0, "titles": self.added.1},
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pastas observadas
+// ---------------------------------------------------------------------------
+
+/// Assinatura barata das pastas (nome, tamanho e data de cada arquivo, até 4 níveis):
+/// muda quando um download termina, um arquivo é renomeado ou apagado.
+fn fingerprint(folders: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(dir: &Path, depth: u32, h: &mut std::collections::hash_map::DefaultHasher) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<_> = rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if depth < 4 {
+                    walk(&e.path(), depth + 1, h);
+                }
+                continue;
+            }
+            e.file_name().hash(h);
+            m.len().hash(h);
+            m.modified().ok().hash(h);
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in folders {
+        f.hash(&mut h);
+        walk(f, 0, &mut h);
+    }
+    h.finish()
+}
+
+/// Olha as pastas a cada 3 s e reescaneia quando algo muda, avisando dos jogos novos.
+/// O scan roda fora do lock: a interface continua respondendo enquanto ele lê os arquivos.
+fn watch_folders(hub: Arc<Mutex<Hub>>) {
+    let folders = || hub.lock().unwrap().config.folders.clone();
+    let mut last = fingerprint(&folders());
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let dirs = folders();
+        let fp = fingerprint(&dirs);
+        if fp == last {
+            continue;
+        }
+        last = fp;
+        let games = arkan_library::scan(&dirs);
+        let data = hub.lock().unwrap().data.clone();
+        import_bios(&data, &dirs);
+        let mut h = hub.lock().unwrap();
+        if h.config.folders != dirs {
+            continue; // o usuário mexeu nas pastas no meio do scan; a próxima volta pega
+        }
+        let new: Vec<String> = games.iter().filter(|g| !h.games.iter().any(|o| o.id == g.id)).map(|g| g.title.clone()).collect();
+        h.games = games;
+        if !new.is_empty() {
+            println!("jogos novos: {}", new.join(", "));
+            h.added = (h.added.0 + 1, new);
+        }
     }
 }
 
@@ -544,6 +610,10 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&data)?;
 
     let hub = Arc::new(Mutex::new(Hub::load(data.clone())));
+    std::thread::spawn({
+        let hub = hub.clone();
+        move || watch_folders(hub)
+    });
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("porta {port} ocupada? {e}"))?;
     let url = format!("http://127.0.0.1:{port}/");
     println!("Arkan · {url}");

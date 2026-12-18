@@ -52,6 +52,10 @@ Registro das decisões tomadas antes do código, para consulta.
 - **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna).
 - **Analógico:** setas e analógico esquerdo viram o analógico do console só nos cores de N64;
   no resto continuam como direcional.
+- **Pastas observadas:** o hub confere a cada 3 s uma assinatura das pastas (nome, tamanho e
+  data dos arquivos) e reescaneia quando muda; jogos novos viram um aviso na interface.
+  Polling em vez de inotify/FSEvents: igual nos três sistemas, sem dependência, e o custo é
+  listar diretórios. Downloads pela metade (.part, .crdownload) não têm extensão de jogo.
 - **Capas:** libretro-thumbnails pelo espelho no GitHub (thumbnails.libretro.com instável).
 - **Runtime de jogo:** frontend libretro próprio em Rust, janela nativa com winit + wgpu.
   A webview não renderiza o jogo.
