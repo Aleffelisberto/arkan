@@ -5,7 +5,7 @@
   import { snd, sfxOn, setSfx } from './lib/sound'
 
   type Scr = 'home' | 'lib' | 'add' | 'set'
-  const CONS = ['Todos', 'SNES', 'PS1'] as const
+  const CONS = ['Todos', 'SNES', 'PS1', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
   const ROWMAX = 10
@@ -141,13 +141,11 @@
 
   // ---------------------------------------------------------------- ações
   async function launch(g: Game) {
-    if (!g.playable) {
-      snd('error')
-      return say('O emulador de PS1 chega numa próxima versão. Por enquanto só SNES abre.', true)
-    }
     if (st?.playing) return say('Já tem um jogo aberto.', true)
     snd('launch')
-    launching = st?.core_ready ? 'Abrindo…' : 'Baixando o emulador de SNES (só na primeira vez)…'
+    launching = st?.cores?.[g.console]
+      ? 'Abrindo…'
+      : `Baixando o emulador de ${g.console} (só na primeira vez)…`
     try {
       const s = await api.launch(g.id)
       lastErr = s.error
@@ -464,7 +462,7 @@
           <button class="ib" data-f onclick={() => push('set')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span class="tip">Ajustes</span></button>
         </div>
         <div class="st">
-          <small><i class:off={!st?.core_ready}></i>{st?.core_ready ? 'SNES pronto' : 'SNES baixa no 1º jogo'}</small>
+          <small><i class:off={!st?.core_ready}></i>{st?.core_ready ? 'pronto para jogar' : 'emulador baixa no 1º jogo'}</small>
           <span>{clock}</span>
         </div>
       </div>
@@ -534,7 +532,7 @@
       {:else if sel?.kind === 'add'}
         <div class="gtitle"><h1>{games.length ? 'Adicionar mais jogos' : 'Sua biblioteca está vazia'}</h1></div>
         <p class="lead2">
-          Aponte uma pasta com seus jogos. O Arkan reconhece <b>.sfc .smc .zip</b> de SNES e <b>.cue .chd .pbp</b> de PS1, busca as capas e guarda o tempo de jogo.
+          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, N64 e GBA (também dentro de <b>.zip</b>), busca as capas e guarda o tempo de jogo.
         </p>
       {:else if sel?.kind === 'all'}
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
@@ -627,7 +625,7 @@
               </button>
             {/each}
           {/if}
-          <p class="fmt">SNES · .sfc .smc .zip &nbsp;&nbsp; PS1 · .cue .chd .pbp</p>
+          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip</p>
         {/if}
       </div>
       {@render hintbar()}
@@ -652,7 +650,7 @@
               </button>
             {/each}
             <button class="opt" data-f onclick={() => push('add')}>
-              <div><b>Adicionar pasta</b>procura jogos de SNES e PS1 dentro dela</div><span class="val">+</span>
+              <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, N64 e GBA dentro dela</div><span class="val">+</span>
             </button>
             <button class="opt" data-f onclick={rescan}>
               <div><b>Procurar jogos de novo</b>depois de copiar jogos novos para as pastas</div><span class="val">{games.length} {games.length == 1 ? 'jogo' : 'jogos'}</span>
@@ -698,23 +696,26 @@
             <div class="keys">
               <div>
                 <h3>Teclado</h3>
-                {#each [['Setas', 'Direcional'], ['Z · X', 'B · A'], ['A · S', 'Y · X'], ['Q · W', 'L · R'], ['Enter', 'Start'], ['Backspace', 'Select'], ['Esc', 'Menu do Arkan']] as [k, v]}
+                {#each [['Setas', 'Direcional'], ['Z · X', 'B · A'], ['A · S', 'Y · X'], ['Q · W', 'L · R'], ['E · R', 'L2 · R2 (Z do N64)'], ['I J K L', 'analógico direito (C do N64)'], ['Enter', 'Start'], ['Backspace', 'Select'], ['Esc', 'Menu do Arkan']] as [k, v]}
                   <div class="kr"><span class="kb">{k}</span><span>{v}</span></div>
                 {/each}
               </div>
               <div>
                 <h3>Controle</h3>
-                {#each [['Direcional', 'Direcional'], ['Botões da face', 'na mesma posição do SNES'], ['LB · RB', 'L · R'], ['Start · Select', 'Start · Select'], ['Botão central', 'Menu do Arkan'], ['Start + Select', 'Menu do Arkan']] as [k, v]}
+                {#each [['Direcional', 'Direcional'], ['Botões da face', 'na mesma posição do SNES'], ['LB · RB', 'L · R'], ['LT · RT', 'L2 · R2 (Z do N64)'], ['Analógicos', 'analógicos (C do N64 no direito)'], ['Start · Select', 'Start · Select'], ['Botão central', 'Menu do Arkan'], ['Start + Select', 'Menu do Arkan']] as [k, v]}
                   <div class="kr"><span class="kb">{k}</span><span>{v}</span></div>
                 {/each}
               </div>
             </div>
-            <p class="snote">Controles são detectados sozinhos. Trocar botões vem numa próxima versão.</p>
+            <p class="snote">No N64 as setas e o analógico esquerdo movem o analógico do console; A do N64 fica no Z, B no A. Controles são detectados sozinhos. Trocar botões vem numa próxima versão.</p>
           {:else}
             <h2>Sobre</h2>
             <div class="opt ro"><div><b>Arkan</b>hub de emuladores livre e de código aberto</div><span class="val">{st?.version}</span></div>
             <div class="opt ro"><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val dimv">em breve</span></div>
+            <div class="opt ro"><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
+            <div class="opt ro"><div><b>N64</b>emulador ParaLLEl N64 (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
+            <div class="opt ro"><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
+            <div class="opt ro"><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></div>
             <div class="opt ro"><div><b>Dados</b>saves, save states e emuladores</div><span class="val dimv mono">{home(st?.data_dir ?? '')}</span></div>
             <div class="opt ro"><div><b>Capas</b>libretro-thumbnails</div><span class="val dimv">sem conta, sem chave</span></div>
           {/if}

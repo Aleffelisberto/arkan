@@ -53,6 +53,10 @@ pub mod joypad {
     pub const X: u32 = 9;
     pub const L: u32 = 10;
     pub const R: u32 = 11;
+    pub const L2: u32 = 12;
+    pub const R2: u32 = 13;
+    pub const L3: u32 = 14;
+    pub const R3: u32 = 15;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -142,10 +146,14 @@ struct Ctx {
     frame_dirty: bool,
     audio: Vec<i16>,
     input: [u16; 2],
+    /// Analógicos por porta: [esquerdo x, esquerdo y, direito x, direito y] (y positivo = para baixo).
+    analog: [[i16; 4]; 2],
     system_dir: CString,
     save_dir: CString,
     av_update: Option<AvInfo>,
     geometry_update: Option<Geometry>,
+    /// Opções do core definidas pelo Arkan (chave, valor); o resto fica no padrão do core.
+    options: Vec<(CString, CString)>,
 }
 
 thread_local! {
@@ -197,11 +205,23 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             }
         }
         ENV_GET_VARIABLE => {
-            // Sem opções de core por enquanto: o core usa os valores padrão.
-            if !data.is_null() {
-                (*(data as *mut retro_variable)).value = std::ptr::null();
+            if data.is_null() {
+                return false;
             }
-            false
+            let var = &mut *(data as *mut retro_variable);
+            var.value = std::ptr::null();
+            if var.key.is_null() {
+                return false;
+            }
+            let key = CStr::from_ptr(var.key);
+            let found = with_ctx(|c| c.options.iter().find(|(k, _)| k.as_c_str() == key).map(|(_, v)| v.as_ptr())).flatten();
+            match found {
+                Some(v) => {
+                    var.value = v;
+                    true
+                }
+                None => false,
+            }
         }
         ENV_GET_VARIABLE_UPDATE => {
             if data.is_null() {
@@ -263,8 +283,18 @@ unsafe extern "C" fn audio_sample_batch(data: *const i16, frames: usize) -> usiz
 
 unsafe extern "C" fn input_poll() {}
 
-unsafe extern "C" fn input_state(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
-    if device & ffi::RETRO_DEVICE_MASK != ffi::RETRO_DEVICE_JOYPAD || port > 1 {
+unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
+    if port > 1 {
+        return 0;
+    }
+    if device & ffi::RETRO_DEVICE_MASK == ffi::RETRO_DEVICE_ANALOG {
+        // index 0 = analógico esquerdo, 1 = direito; id 0 = x, 1 = y
+        if index > 1 || id > 1 {
+            return 0;
+        }
+        return with_ctx(|c| c.analog[port as usize][(index * 2 + id) as usize]).unwrap_or(0);
+    }
+    if device & ffi::RETRO_DEVICE_MASK != ffi::RETRO_DEVICE_JOYPAD {
         return 0;
     }
     with_ctx(|c| {
@@ -392,10 +422,12 @@ fn install_ctx(dirs: &Dirs) -> Result<()> {
         frame_dirty: false,
         audio: Vec::with_capacity(8192),
         input: [0; 2],
+        analog: [[0; 4]; 2],
         system_dir: cstring(&dirs.system)?,
         save_dir: cstring(&dirs.saves)?,
         av_update: None,
         geometry_update: None,
+        options: Vec::new(),
     };
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
     Ok(())
@@ -442,7 +474,17 @@ impl Core {
 
     /// Carrega o core e entrega o jogo a ele.
     pub fn load(core_path: &Path, rom_path: &Path, dirs: &Dirs) -> Result<Core> {
+        Self::load_with_options(core_path, rom_path, dirs, &[])
+    }
+
+    /// Como [`Core::load`], com opções do core (ex.: `swanstation_GPU_Renderer` = `Software`).
+    pub fn load_with_options(core_path: &Path, rom_path: &Path, dirs: &Dirs, options: &[(&str, &str)]) -> Result<Core> {
         install_ctx(dirs)?;
+        let opts = options
+            .iter()
+            .filter_map(|(k, v)| Some((CString::new(*k).ok()?, CString::new(*v).ok()?)))
+            .collect();
+        with_ctx(|c| c.options = opts);
         let res = unsafe { Self::load_inner(core_path, rom_path) };
         if res.is_err() {
             clear_ctx();
@@ -489,6 +531,11 @@ impl Core {
     }
 
     /// Roda um frame de emulação com o estado dos botões das portas 1 e 2.
+    /// Analógicos para os próximos frames: por porta, [esq. x, esq. y, dir. x, dir. y].
+    pub fn set_analog(&mut self, analog: [[i16; 4]; 2]) {
+        with_ctx(|c| c.analog = analog);
+    }
+
     pub fn run_frame(&mut self, input: [u16; 2]) {
         with_ctx(|c| c.input = input);
         unsafe { (self.api.run)() };

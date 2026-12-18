@@ -1,6 +1,6 @@
 // Cliente das rotas do arkan-hub. No app Tauri estas funções viram `invoke(...)`.
 
-export type Console = 'SNES' | 'PS1'
+export type Console = 'SNES' | 'PS1' | 'N64' | 'GBA'
 
 export interface Game {
   id: string
@@ -29,6 +29,8 @@ export interface State {
   data_dir: string
   version: string
   ra: { username: string; score: number } | null
+  cores: Record<Console, boolean>
+  ps1_bios: string | null
 }
 
 export interface Video {

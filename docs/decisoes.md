@@ -4,7 +4,7 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Produto
 
-- **Consoles da v1:** SNES e PS1.
+- **Consoles da v1:** SNES, PS1, N64 e GBA.
 - **Jogos:** o Arkan não baixa jogos comerciais. O usuário importa os próprios arquivos
   (identificados por hash contra as listas No-Intro e Redump) e o hub oferece um catálogo
   de homebrew liberado pelos autores.
@@ -39,13 +39,26 @@ Registro das decisões tomadas antes do código, para consulta.
   não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
 - **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
   hub e pelo runtime.
+- **PS1:** SwanStation com o renderizador por software (opção `swanstation_GPU_Renderer`),
+  porque o Arkan ainda não dá contexto de GPU aos cores. Discos em `.zip` (cue + bin) são
+  identificados pelo CRC32 da maior faixa, lido do cabeçalho do zip (igual ao Redump), e
+  extraídos para `cache/<nome do zip>/` ao abrir. A BIOS (scph*.bin de 512 KB) é copiada das
+  pastas do usuário para `system/`; o SwanStation escolhe a certa pelo conteúdo.
+- **N64:** ParaLLEl N64 com o RDP angrylion e o RSP cxd4, os dois em software, pelo mesmo
+  motivo do PS1. O Mupen64Plus-Next quebrou (core dumped) com esses plugins. O id é o CRC32
+  na ordem .z64 (a do No-Intro), convertendo .v64 e .n64. Nomes do GoodN64 ("(U) (V1.2) [!]")
+  viram nomes No-Intro ("(USA) (Rev 2)") para achar a capa. A janela usa ~240 linhas como
+  base da escala, porque o core declara 480.
+- **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna).
+- **Analógico:** setas e analógico esquerdo viram o analógico do console só nos cores de N64;
+  no resto continuam como direcional.
 - **Capas:** libretro-thumbnails pelo espelho no GitHub (thumbnails.libretro.com instável).
 - **Runtime de jogo:** frontend libretro próprio em Rust, janela nativa com winit + wgpu.
   A webview não renderiza o jogo.
 - **Controle:** lido no Rust (gilrs) e repassado à interface, porque o suporte a gamepad
   nas webviews (WebKitGTK principalmente) é instável. A interface tem um gerenciador de
   foco direcional próprio.
-- **Cores:** bsnes (SNES) e SwanStation (PS1), ambos GPL. Snes9x foi descartado por proibir
+- **Cores:** bsnes (SNES), SwanStation (PS1) e ParaLLEl N64, GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
   uso comercial; DuckStation, por mudar para uma licença que restringe redistribuição.
 - **RetroAchievements:** via `rcheevos` (MIT, vendorizada em `crates/arkan-cheevos/rcheevos`,
   v12.5.0), com o `rc_client`. Regras conferidas em dezembro de 2026

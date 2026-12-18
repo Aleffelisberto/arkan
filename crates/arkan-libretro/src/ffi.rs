@@ -7,6 +7,7 @@ pub const RETRO_API_VERSION: c_uint = 1;
 
 pub const RETRO_DEVICE_MASK: c_uint = 0xff;
 pub const RETRO_DEVICE_JOYPAD: c_uint = 1;
+pub const RETRO_DEVICE_ANALOG: c_uint = 5;
 pub const RETRO_DEVICE_ID_JOYPAD_MASK: c_uint = 256;
 
 pub const RETRO_MEMORY_SAVE_RAM: c_uint = 0;

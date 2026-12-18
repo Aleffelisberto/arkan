@@ -92,7 +92,8 @@ fn main() -> Result<()> {
     let rom = args.rom.clone().context("faltou --rom (veja --help)")?;
     // Jogos dentro de .zip são extraídos uma vez para a pasta de cache: o core precisa do arquivo.
     let rom = arkan_library::materialize(&rom, &args.data.join("cache")).context("não foi possível abrir o arquivo do jogo")?;
-    let core = Core::load(&args.core, &rom, &dirs).context("não foi possível carregar o jogo")?;
+    let core_file = args.core.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let core = Core::load_with_options(&args.core, &rom, &dirs, core_options(&core_file)).context("não foi possível carregar o jogo")?;
     let stem = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into());
     let av = core.av();
     println!(
@@ -120,6 +121,21 @@ fn main() -> Result<()> {
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Opções de core que o Arkan fixa. O Arkan ainda não entrega a GPU aos cores
+/// (contexto OpenGL/Vulkan), então os que têm renderizador por software usam ele.
+fn core_options(core_file: &str) -> &'static [(&'static str, &'static str)] {
+    if core_file.contains("swanstation") {
+        &[("swanstation_GPU_Renderer", "Software")]
+    } else if core_file.contains("mupen64plus_next") {
+        // Angrylion: RDP por software (preciso, multithread); exige o RSP em LLE (cxd4)
+        &[("mupen64plus-rdp-plugin", "angrylion"), ("mupen64plus-rsp-plugin", "cxd4")]
+    } else if core_file.contains("parallel_n64") {
+        &[("parallel-n64-gfxplugin", "angrylion"), ("parallel-n64-rspplugin", "cxd4")]
+    } else {
+        &[]
+    }
 }
 
 /// Roda sem janela: útil para testar um core/jogo e o ciclo de save state em CI.
@@ -187,10 +203,12 @@ const TOAST: Duration = Duration::from_millis(2500);
 
 impl App {
     fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video) -> Self {
+        // N64: as setas e o analógico esquerdo controlam o analógico do console
+        let analog = core.info().name.to_lowercase().contains("n64") || core.info().name.to_lowercase().contains("mupen");
         let av = core.av();
         Self {
             audio: audio::Audio::new(av.timing.sample_rate),
-            input: input::Input::new(),
+            input: input::Input::new(analog),
             frame_dt: Duration::from_secs_f64(1.0 / av.timing.fps.max(1.0)),
             next_frame: Instant::now(),
             audio_buf: Vec::with_capacity(4096),
@@ -248,6 +266,11 @@ impl App {
     }
 
     fn start_cheevos(&mut self, rom: &Path) {
+        // por enquanto só SNES (PS1 precisa do leitor de CD da rcheevos)
+        let ext = rom.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext != "sfc" && ext != "smc" {
+            return;
+        }
         let Some(account) = arkan_cheevos::Account::load(&self.data) else { return };
         let region = |id| self.core.memory_region(id).map(|(ptr, len)| arkan_cheevos::Region { ptr, len });
         let (wram, sram) = (region(2), region(0));
@@ -470,6 +493,7 @@ impl App {
     }
 
     fn step(&mut self) {
+        self.core.set_analog(self.input.analog());
         self.core.run_frame(self.input.state());
         if let Some(c) = self.cheevos.as_mut() {
             c.frame();
@@ -498,8 +522,11 @@ impl ApplicationHandler for App {
             return;
         }
         let g = self.core.av().geometry;
-        let w = (g.base_width * self.video.scale) as f64;
-        let h = (w / g.aspect() as f64).round();
+        // A escala vale sobre a altura "de TV" (~240 linhas): N64 e PS1 declaram 480
+        // linhas mesmo quando o jogo usa 240, e a janela ficaria gigante.
+        let lines = if g.base_height > 300 { g.base_height / 2 } else { g.base_height };
+        let h = (lines * self.video.scale) as f64;
+        let w = (h * g.aspect() as f64).round();
         let attrs = Window::default_attributes()
             .with_title(format!("Arkan · {}", self.stem))
             .with_inner_size(LogicalSize::new(w, h))

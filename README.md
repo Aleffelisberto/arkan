@@ -3,7 +3,7 @@
 Hub de emuladores para macOS, Linux e Windows: biblioteca bonita, configuração automática
 pelo hardware e navegação completa por controle, do sofá ou da mesa.
 
-A v1 cobre **SNES** e **PS1**. O Arkan não distribui jogos: você importa os seus, e o hub
+A v1 cobre **SNES**, **PS1**, **N64** e **GBA**. O Arkan não distribui jogos: você importa os seus, e o hub
 oferece um catálogo de homebrew liberado pelos autores.
 
 > Status: **prova de conceito**. Este repositório ainda não tem o hub (Tauri + Svelte);
@@ -44,8 +44,9 @@ cargo build --release -p arkan-run -p arkan-hub   # no Linux sem libasound/libud
 ./target/release/arkan-hub
 ```
 
-Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). O emulador de SNES
-(bsnes) é baixado do buildbot do libretro no primeiro jogo. As capas vêm do libretro-thumbnails.
+Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). Os emuladores
+(bsnes no SNES, SwanStation no PS1, ParaLLEl N64 no N64, mGBA no GBA) são baixados do buildbot do libretro no primeiro jogo de cada
+console. Para PS1, deixe a BIOS (ex.: `SCPH1001.BIN`) numa das pastas: o Arkan copia para a pasta de dados. As capas vêm do libretro-thumbnails.
 Os dados ficam em `~/.local/share/arkan` (Linux) ou `~/Library/Application Support/arkan` (macOS).
 
 Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB).
@@ -87,6 +88,11 @@ Sem elas, dá para compilar sem áudio e controle: `cargo run -p arkan-run --no-
 | Q / W | L / R | F5 | reset |
 | Enter | Start | F11 | tela cheia |
 | Backspace | Select | Esc | menu do Arkan (pausa) |
+| E / R | L2 / R2 (Z do N64) | | |
+| I J K L | analógico direito (botões C do N64) | | |
+
+No N64 as setas e o analógico esquerdo do controle movem o analógico do console; o A do N64
+fica no Z e o B no A, como no RetroArch.
 
 Controles (DualSense, Xbox, 8BitDo...) são detectados automaticamente. No controle, o menu abre
 pelo botão central (Guide/PS/Home) ou Start + Select.

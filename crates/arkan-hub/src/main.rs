@@ -74,6 +74,7 @@ impl Hub {
 
     fn rescan(&mut self) {
         self.games = arkan_library::scan(&self.config.folders);
+        import_bios(&self.data, &self.config.folders);
     }
 
     fn save(&self) {
@@ -105,7 +106,7 @@ impl Hub {
                     "size": g.size,
                     "thumb": arkan_library::thumbnail_name(&g.name),
                     "system": g.console.thumbnails_system(),
-                    "playable": g.console == Console::Snes,
+                    "playable": true,
                     "last": st.last,
                     "seconds": st.seconds,
                     "has_save": saves.join(format!("{stem}.srm")).exists(),
@@ -117,7 +118,14 @@ impl Hub {
             "folders": self.config.folders,
             "games": games,
             "playing": self.playing.as_ref().map(|p| serde_json::json!({"id": p.id, "title": p.title, "for": p.started.elapsed().as_secs()})),
-            "core_ready": core_path(&self.data).exists(),
+            "core_ready": core_path(&self.data, Console::Snes).exists(),
+            "cores": {
+                "SNES": core_path(&self.data, Console::Snes).exists(),
+                "PS1": core_path(&self.data, Console::Ps1).exists(),
+                "N64": core_path(&self.data, Console::N64).exists(),
+                "GBA": core_path(&self.data, Console::Gba).exists(),
+            },
+            "ps1_bios": ps1_bios(&self.data),
             "video": arkan_library::Video::load(&self.data),
             "data_dir": self.data,
             "version": env!("CARGO_PKG_VERSION"),
@@ -145,23 +153,74 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
 // Emulador (core) e runtime
 // ---------------------------------------------------------------------------
 
-fn core_file() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "bsnes_libretro.dylib"
-    } else if cfg!(windows) {
-        "bsnes_libretro.dll"
-    } else {
-        "bsnes_libretro.so"
+/// Emulador (core libretro) de cada console: bsnes no SNES, SwanStation no PS1,
+/// ParaLLEl N64 (com o RDP angrylion, em software) no N64 e mGBA no GBA.
+fn core_name(c: Console) -> &'static str {
+    match c {
+        Console::Snes => "bsnes",
+        Console::Ps1 => "swanstation",
+        Console::N64 => "parallel_n64",
+        Console::Gba => "mgba",
     }
 }
 
-fn core_path(data: &Path) -> PathBuf {
-    data.join("cores").join(core_file())
+fn core_file(c: Console) -> String {
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    };
+    format!("{}_libretro.{ext}", core_name(c))
 }
 
-/// Baixa o bsnes do buildbot oficial do libretro, se ainda não estiver na pasta de dados.
-fn ensure_core(data: &Path) -> Result<PathBuf> {
-    let dest = core_path(data);
+fn core_path(data: &Path, c: Console) -> PathBuf {
+    data.join("cores").join(core_file(c))
+}
+
+/// BIOS do PS1 na pasta `system` (o SwanStation acha a certa pelo conteúdo).
+fn ps1_bios(data: &Path) -> Option<String> {
+    let rd = std::fs::read_dir(data.join("system")).ok()?;
+    rd.flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() == 512 * 1024))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.to_lowercase().ends_with(".bin"))
+}
+
+/// Copia BIOS de PS1 (scph*.bin de 512 KB) achadas nas pastas do usuário para `system`.
+fn import_bios(data: &Path, folders: &[PathBuf]) {
+    fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if p.is_dir() {
+                if depth < 4 && !name.starts_with('.') {
+                    walk(&p, depth + 1, out);
+                }
+            } else if name.starts_with("scph") && name.ends_with(".bin") && e.metadata().is_ok_and(|m| m.len() == 512 * 1024) {
+                out.push(p);
+            }
+        }
+    }
+    let mut found = vec![];
+    for f in folders {
+        walk(f, 0, &mut found);
+    }
+    let sys = data.join("system");
+    for p in found {
+        let name = p.file_name().unwrap().to_string_lossy().to_lowercase();
+        let dest = sys.join(&name);
+        if !dest.exists() && std::fs::create_dir_all(&sys).is_ok() && std::fs::copy(&p, &dest).is_ok() {
+            eprintln!("BIOS do PS1 copiada: {}", dest.display());
+        }
+    }
+}
+
+/// Baixa o core do buildbot oficial do libretro, se ainda não estiver na pasta de dados.
+fn ensure_core(data: &Path, c: Console) -> Result<PathBuf> {
+    let dest = core_path(data, c);
     if dest.exists() {
         return Ok(dest);
     }
@@ -172,12 +231,13 @@ fn ensure_core(data: &Path) -> Result<PathBuf> {
         ("windows", "x86_64") => "windows/x86_64",
         (os, arch) => bail!("ainda não há emulador pronto para {os}/{arch}"),
     };
-    let url = format!("https://buildbot.libretro.com/nightly/{plat}/latest/{}.zip", core_file());
+    let file = core_file(c);
+    let url = format!("https://buildbot.libretro.com/nightly/{plat}/latest/{file}.zip");
     eprintln!("baixando o emulador: {url}");
     let mut body = Vec::new();
     ureq::get(&url).call().context("falha ao baixar o emulador")?.into_reader().read_to_end(&mut body)?;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(body))?;
-    let mut f = z.by_name(core_file()).context("o pacote do emulador não tem o arquivo esperado")?;
+    let mut f = z.by_name(&file).context("o pacote do emulador não tem o arquivo esperado")?;
     std::fs::create_dir_all(dest.parent().unwrap())?;
     let tmp = dest.with_extension("part");
     std::io::copy(&mut f, &mut std::fs::File::create(&tmp)?)?;
@@ -201,10 +261,10 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str) -> Result<()> {
         let g = h.games.iter().find(|g| g.id == id).cloned().context("jogo não encontrado")?;
         (g, h.data.clone())
     };
-    if game.console != Console::Snes {
-        bail!("o emulador de PS1 ainda não está no Arkan");
+    if game.console == Console::Ps1 && ps1_bios(&data).is_none() {
+        bail!("falta a BIOS do PS1: coloque o arquivo (ex.: SCPH1001.BIN) numa das suas pastas de jogos e procure de novo");
     }
-    let core = ensure_core(&data)?;
+    let core = ensure_core(&data, game.console)?;
     let bin = runtime_bin();
     if !bin.exists() {
         bail!("não achei o arkan-run em {} (rode cargo build -p arkan-run)", bin.display());
