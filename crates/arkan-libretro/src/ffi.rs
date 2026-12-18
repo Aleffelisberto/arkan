@@ -10,6 +10,7 @@ pub const RETRO_DEVICE_JOYPAD: c_uint = 1;
 pub const RETRO_DEVICE_ID_JOYPAD_MASK: c_uint = 256;
 
 pub const RETRO_MEMORY_SAVE_RAM: c_uint = 0;
+pub const RETRO_MEMORY_SYSTEM_RAM: c_uint = 2;
 
 pub const ENV_GET_CAN_DUPE: c_uint = 3;
 pub const ENV_SET_PERFORMANCE_LEVEL: c_uint = 8;

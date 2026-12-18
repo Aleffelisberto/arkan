@@ -28,6 +28,7 @@ export interface State {
   video: Video
   data_dir: string
   version: string
+  ra: { username: string; score: number } | null
 }
 
 export interface Video {
@@ -63,6 +64,8 @@ export const api = {
   rescan: () => call<State>('/api/rescan', {}),
   setVideo: (v: Partial<Video>) => call<State>('/api/video', v),
   clearLibrary: () => call<State>('/api/library/clear', {}),
+  raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
+  raLogout: () => call<State>('/api/ra/logout', {}),
   launch: (id: string) => call<State>('/api/launch', { id }),
 }
 

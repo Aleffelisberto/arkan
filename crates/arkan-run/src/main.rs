@@ -116,6 +116,7 @@ fn main() -> Result<()> {
     }
     let mut app = App::new(core, stem, dirs, args.data.clone(), video);
     app.load_sram();
+    app.start_cheevos(&rom);
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -174,6 +175,10 @@ struct App {
     menu: menu::Menu,
     fonts: overlay::Fonts,
     toast: Option<(String, Instant)>,
+    /// Avisos esperando a vez (conquistas chegam enquanto outro aviso está na tela).
+    toasts: std::collections::VecDeque<(String, Duration)>,
+    /// RetroAchievements (modo casual), se o usuário entrou na conta pelo hub.
+    cheevos: Option<arkan_cheevos::Session>,
     /// A camada de interface precisa ser redesenhada.
     dirty: bool,
 }
@@ -211,6 +216,8 @@ impl App {
             fonts: overlay::Fonts::new(),
             toast: Some(("Esc abre o menu do Arkan".into(), Instant::now() + Duration::from_secs(4))),
             dirty: true,
+            toasts: Default::default(),
+            cheevos: None,
         }
     }
 
@@ -237,6 +244,45 @@ impl App {
             Ok(true) => eprintln!("save do cartucho gravado: {}", p.display()),
             Ok(false) => {}
             Err(e) => eprintln!("falha ao gravar o save do cartucho: {e}"),
+        }
+    }
+
+    fn start_cheevos(&mut self, rom: &Path) {
+        let Some(account) = arkan_cheevos::Account::load(&self.data) else { return };
+        let region = |id| self.core.memory_region(id).map(|(ptr, len)| arkan_cheevos::Region { ptr, len });
+        let (wram, sram) = (region(2), region(0));
+        let info = self.core.info();
+        self.cheevos = arkan_cheevos::Session::start(&account, rom, (&info.name, &info.version), wram, sram);
+    }
+
+    /// Põe um aviso na fila (não interrompe o que está na tela).
+    fn queue_toast(&mut self, msg: String, dur: Duration) {
+        self.toasts.push_back((msg, dur));
+    }
+
+    fn cheevo_events(&mut self) {
+        let Some(c) = self.cheevos.as_mut() else { return };
+        if self.menu.open {
+            c.idle();
+        }
+        use arkan_cheevos::Event;
+        for e in c.pump() {
+            eprintln!("RetroAchievements: {e:?}");
+            match e {
+                Event::GameLoaded { unlocked, total, .. } => {
+                    self.queue_toast(format!("RetroAchievements · {unlocked} de {total} conquistas"), Duration::from_secs(4))
+                }
+                Event::NoAchievements => {
+                    self.queue_toast("Este jogo não tem conquistas no RetroAchievements".into(), Duration::from_secs(3))
+                }
+                Event::Unlocked { title, points, .. } => {
+                    self.queue_toast(format!("Conquista desbloqueada: {title} · {points} pts"), Duration::from_secs(5))
+                }
+                Event::Completed { title } => {
+                    self.queue_toast(format!("Todas as conquistas de {title}!"), Duration::from_secs(6))
+                }
+                Event::Error(msg) => self.queue_toast(msg, Duration::from_secs(5)),
+            }
         }
     }
 
@@ -425,6 +471,9 @@ impl App {
 
     fn step(&mut self) {
         self.core.run_frame(self.input.state());
+        if let Some(c) = self.cheevos.as_mut() {
+            c.frame();
+        }
         self.core.drain_audio(&mut self.audio_buf);
         self.audio.push(&self.audio_buf);
         self.audio_buf.clear();
@@ -537,9 +586,16 @@ impl ApplicationHandler for App {
             self.menu_at = None;
             self.open_menu();
         }
+        self.cheevo_events();
         if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.toast = None;
             self.dirty = true;
+        }
+        if self.toast.is_none() && !self.menu.open {
+            if let Some((msg, dur)) = self.toasts.pop_front() {
+                self.toast = Some((msg, now + dur));
+                self.dirty = true;
+            }
         }
         self.refresh_overlay();
         if self.menu.open {

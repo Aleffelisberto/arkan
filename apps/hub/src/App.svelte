@@ -23,10 +23,13 @@
   let sound = $state(sfxOn())
 
   // tela "ajustes"
-  const CATS = ['Biblioteca', 'Vídeo', 'Som', 'Controles', 'Sobre'] as const
+  const CATS = ['Biblioteca', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
   type Cat = (typeof CATS)[number]
   let cat = $state<Cat>('Biblioteca')
   let confirmClear = $state(false)
+  let raUser = $state('')
+  let raPass = $state('')
+  let raBusy = $state(false)
 
   // tela "adicionar jogos"
   let sugg = $state<Suggestion[] | null>(null)
@@ -221,6 +224,32 @@
     }
   }
 
+  async function raLogin(e?: Event) {
+    e?.preventDefault()
+    if (raBusy || !raUser.trim() || !raPass) return
+    raBusy = true
+    try {
+      st = await api.raLogin(raUser.trim(), raPass)
+      raPass = ''
+      snd('found')
+      say(`Conectado ao RetroAchievements como ${st.ra?.username}`)
+      await tick()
+      refocus()
+    } catch (err) {
+      snd('error')
+      say((err as Error).message, true)
+    } finally {
+      raBusy = false
+    }
+  }
+
+  async function raLogout() {
+    snd('back')
+    st = await api.raLogout()
+    await tick()
+    refocus()
+  }
+
   async function clearLib() {
     if (!confirmClear) {
       snd('bump')
@@ -295,7 +324,12 @@
     const inInput = e.target instanceof HTMLInputElement
     const k = e.key
     if (inInput) {
-      if (k === 'Enter') { e.preventDefault(); addFolder(pathInput) }
+      if (k === 'Enter') {
+        e.preventDefault()
+        const form = (e.target as HTMLElement).closest('form')
+        if (form) form.requestSubmit()
+        else addFolder(pathInput)
+      }
       else if (k === 'Escape') back()
       else if (k === 'ArrowUp') { e.preventDefault(); move('u') }
       else if (k === 'ArrowDown') { e.preventDefault(); move('d') }
@@ -644,6 +678,21 @@
             <button class="opt" data-f onclick={toggleSound}>
               <div><b>Efeitos sonoros do hub</b>sons ao navegar, abrir e voltar</div><span class="tg" class:on={sound}></span>
             </button>
+          {:else if cat === 'RetroAchievements'}
+            <h2>RetroAchievements</h2>
+            {#if st?.ra}
+              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} pontos</div><span class="val okv">modo casual</span></div>
+              <button class="opt" data-f onclick={raLogout}><div><b>Sair da conta</b>o Arkan esquece o token de acesso</div><span class="val dimv">sair</span></button>
+              <p class="snote">As conquistas aparecem durante o jogo e vão para o seu perfil em retroachievements.org.</p>
+            {:else}
+              <form class="raform" onsubmit={raLogin}>
+                <label class="li path"><span class="lab">Usuário</span><input data-f bind:value={raUser} autocomplete="username" spellcheck="false" /></label>
+                <label class="li path"><span class="lab">Senha</span><input data-f type="password" bind:value={raPass} autocomplete="current-password" /></label>
+                <div class="btns" style="margin-top:6px"><button class="btn p" data-f type="submit" disabled={raBusy}>{raBusy ? 'Entrando…' : 'Entrar'}</button></div>
+              </form>
+              <p class="snote">O Arkan guarda só o token de acesso, nunca a senha. Não tem conta? Crie em retroachievements.org.</p>
+            {/if}
+            <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O hardcore chega quando o Arkan for aprovado pelo RetroAchievements.</p>
           {:else if cat === 'Controles'}
             <h2>Controles</h2>
             <div class="keys">

@@ -121,6 +121,8 @@ impl Hub {
             "video": arkan_library::Video::load(&self.data),
             "data_dir": self.data,
             "version": env!("CARGO_PKG_VERSION"),
+            // só o nome e os pontos: o token nunca sai do servidor local
+            "ra": arkan_cheevos::Account::load(&self.data).map(|a| serde_json::json!({"username": a.username, "score": a.score})),
             "error": self.last_error,
         })
     }
@@ -374,6 +376,31 @@ fn handle(hub: &Arc<Mutex<Hub>>, ui: &Path, mut req: Request) {
                 Ok(()) => json(h.state_json(), 200),
                 Err(e) => err(format!("não foi possível gravar os ajustes: {e}")),
             }
+        }
+        (Method::Post, "/api/ra/login") => {
+            let b = body_json(&mut req);
+            let user = b["username"].as_str().unwrap_or("").trim().to_string();
+            let pass = b["password"].as_str().unwrap_or("").to_string();
+            if user.is_empty() || pass.is_empty() {
+                err("preencha usuário e senha")
+            } else {
+                // a senha só passa por aqui a caminho do RetroAchievements; guardamos o token
+                match arkan_cheevos::login_with_password(&user, &pass) {
+                    Ok(acc) => {
+                        let h = hub.lock().unwrap();
+                        match acc.save(&h.data) {
+                            Ok(()) => json(h.state_json(), 200),
+                            Err(e) => err(format!("não foi possível gravar a conta: {e}")),
+                        }
+                    }
+                    Err(e) => err(e),
+                }
+            }
+        }
+        (Method::Post, "/api/ra/logout") => {
+            let h = hub.lock().unwrap();
+            arkan_cheevos::Account::remove(&h.data);
+            json(h.state_json(), 200)
         }
         (Method::Post, "/api/library/clear") => {
             // Só esquece as pastas: arquivos, saves e tempo de jogo ficam no disco.

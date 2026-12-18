@@ -15,6 +15,7 @@ gamepad = ["dep:gilrs"]
 [dependencies]
 arkan-libretro = { path = "../arkan-libretro" }
 arkan-library = { path = "../arkan-library" }
+arkan-cheevos = { path = "../arkan-cheevos" }
 anyhow = "1"
 pico-args = "0.5"
 pollster = "0.3"

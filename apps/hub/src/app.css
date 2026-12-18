@@ -185,3 +185,5 @@ svg{display:block}
 .kr span:last-child{color:var(--dim);text-align:right}
 .kb{font:500 12px 'Geist Mono'}
 .opt .val{max-width:55%;overflow:hidden;text-overflow:ellipsis}
+.raform .li{margin-bottom:8px}
+.raform .lab{width:70px;flex:none;font-size:13px;color:var(--dim)}

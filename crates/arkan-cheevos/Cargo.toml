@@ -1,0 +1,15 @@
+[package]
+name = "arkan-cheevos"
+description = "RetroAchievements no Arkan (modo casual), sobre a biblioteca oficial rcheevos."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+
+[build-dependencies]
+cc = "1"

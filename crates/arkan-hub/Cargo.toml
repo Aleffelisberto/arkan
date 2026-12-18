@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 arkan-library = { path = "../arkan-library" }
+arkan-cheevos = { path = "../arkan-cheevos" }
 anyhow = "1"
 dirs = "5"
 pico-args = "0.5"

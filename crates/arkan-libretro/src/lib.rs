@@ -546,6 +546,17 @@ impl Core {
         }
     }
 
+    /// Região de memória exposta pelo core (ponteiro e tamanho), para o
+    /// RetroAchievements ler. `id`: 0 = SRAM do cartucho, 2 = RAM do sistema.
+    /// O ponteiro fica válido enquanto o jogo estiver carregado.
+    pub fn memory_region(&self, id: u32) -> Option<(*mut u8, usize)> {
+        unsafe {
+            let size = (self.api.get_memory_size)(id);
+            let ptr = (self.api.get_memory_data)(id) as *mut u8;
+            (size > 0 && !ptr.is_null()).then_some((ptr, size))
+        }
+    }
+
     fn sram(&mut self) -> Option<&mut [u8]> {
         unsafe {
             let size = (self.api.get_memory_size)(ffi::RETRO_MEMORY_SAVE_RAM);
