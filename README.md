@@ -27,9 +27,29 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | Crate | O que faz |
 |---|---|
 | `crates/arkan-libretro` | Carrega um core libretro, roda frames, converte vídeo para RGBA8, coleta áudio, save state e SRAM |
-| `crates/arkan-run` | Prova de conceito: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle |
+| `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
+| `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
+| `crates/arkan-hub` | Servidor local que serve a interface no navegador e abre o `arkan-run`. Ponte até o app Tauri |
+| `apps/hub` | Interface do hub (Svelte 5 + Vite), a mesma que vai para o Tauri |
 
-## Rodando a prova de conceito
+## Rodando o hub (versão no navegador)
+
+Enquanto o app Tauri não está pronto, o hub roda numa janela do Chrome/Chromium em modo app,
+servida por um servidor local. Nada é instalado no sistema.
+
+```sh
+cd apps/hub && npm install && npm run build && cd ../..
+cargo build --release -p arkan-run -p arkan-hub   # no Linux sem libasound/libudev: -p arkan-run --no-default-features
+./target/release/arkan-hub
+```
+
+Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). O emulador de SNES
+(bsnes) é baixado do buildbot do libretro no primeiro jogo. As capas vêm do libretro-thumbnails.
+Os dados ficam em `~/.local/share/arkan` (Linux) ou `~/Library/Application Support/arkan` (macOS).
+
+Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB).
+
+## Rodando só o runtime
 
 ### macOS
 
@@ -65,9 +85,13 @@ Sem elas, dá para compilar sem áudio e controle: `cargo run -p arkan-run --no-
 | A / S | Y / X | F3 | scanlines |
 | Q / W | L / R | F5 | reset |
 | Enter | Start | F11 | tela cheia |
-| Backspace | Select | Esc | sair (grava o save do cartucho) |
+| Backspace | Select | Esc | menu do Arkan (pausa) |
 
-Controles (DualSense, Xbox, 8BitDo...) são detectados automaticamente.
+Controles (DualSense, Xbox, 8BitDo...) são detectados automaticamente. No controle, o menu abre
+pelo botão central (Guide/PS/Home) ou Start + Select.
+
+O menu do Arkan pausa o jogo e tem continuar, salvar e carregar estado, reiniciar, scanlines,
+tela cheia e sair para o Arkan (gravando o save do cartucho). Trocar de janela também pausa.
 
 ### Diagnóstico
 

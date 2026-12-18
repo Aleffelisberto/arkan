@@ -31,7 +31,15 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Técnica
 
-- **Hub:** Tauri + Svelte 5 + Vite + Tailwind v4.
+- **Hub:** Tauri + Svelte 5 + Vite. O CSS veio direto do protótipo, sem Tailwind.
+- **Hub no navegador (ponte):** enquanto o Tauri não está pronto (e em máquinas sem as
+  bibliotecas do WebKitGTK 4.1), o `arkan-hub` serve a mesma interface numa janela do
+  Chrome/Chromium em modo app. As rotas `/api/*` viram comandos do Tauri depois.
+- **Menu durante o jogo:** desenhado pelo próprio runtime (CPU + wgpu, fonte Geist embutida),
+  não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
+- **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
+  hub e pelo runtime.
+- **Capas:** libretro-thumbnails pelo espelho no GitHub (thumbnails.libretro.com instável).
 - **Runtime de jogo:** frontend libretro próprio em Rust, janela nativa com winit + wgpu.
   A webview não renderiza o jogo.
 - **Controle:** lido no Rust (gilrs) e repassado à interface, porque o suporte a gamepad

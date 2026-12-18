@@ -5,10 +5,13 @@
 
 mod audio;
 mod input;
+mod menu;
+mod overlay;
 mod video;
 
 use anyhow::{Context, Result};
 use arkan_libretro::{Core, Dirs};
+use menu::{Action, Item};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,22 +33,23 @@ OPÇÕES:
   --core <arquivo>    core libretro (.dylib / .so / .dll)
   --rom <arquivo>     jogo a carregar
   --data <pasta>      pasta de dados (BIOS, saves, states) [padrão: arkan-data]
-  --scale <n>         tamanho inicial da janela em múltiplos da resolução [padrão: 3]
+  --scale <n>         tamanho inicial da janela em múltiplos da resolução [padrão: video.json ou 3]
   --probe             só mostra nome, versão e extensões do core
   --headless <n>      roda n frames sem janela e testa save state (diagnóstico)
 
 TECLAS:
   setas  direcional     Z  B     X  A     A  Y     S  X
   Q / W  L / R          Enter  Start      Backspace  Select
+  Esc  menu do Arkan (pausa)   no controle: botão central ou Start + Select
   F2  salvar estado     F4  carregar estado
-  F3  scanlines         F5  reset         F11  tela cheia     Esc  sair
+  F3  scanlines         F5  reset         F11  tela cheia
 ";
 
 struct Args {
     core: PathBuf,
     rom: Option<PathBuf>,
     data: PathBuf,
-    scale: u32,
+    scale: Option<u32>,
     probe: bool,
     headless: Option<u32>,
 }
@@ -63,7 +67,7 @@ fn parse_args() -> Result<Args> {
         data: a
             .opt_value_from_os_str("--data", |s| Ok::<_, std::convert::Infallible>(PathBuf::from(s)))?
             .unwrap_or_else(|| PathBuf::from("arkan-data")),
-        scale: a.opt_value_from_str("--scale")?.unwrap_or(3),
+        scale: a.opt_value_from_str("--scale")?,
         headless: a.opt_value_from_str("--headless")?,
     };
     let rest = a.finish();
@@ -86,6 +90,8 @@ fn main() -> Result<()> {
     }
 
     let rom = args.rom.clone().context("faltou --rom (veja --help)")?;
+    // Jogos dentro de .zip são extraídos uma vez para a pasta de cache: o core precisa do arquivo.
+    let rom = arkan_library::materialize(&rom, &args.data.join("cache")).context("não foi possível abrir o arquivo do jogo")?;
     let core = Core::load(&args.core, &rom, &dirs).context("não foi possível carregar o jogo")?;
     let stem = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into());
     let av = core.av();
@@ -103,7 +109,12 @@ fn main() -> Result<()> {
         return headless(core, frames, &dirs.saves.join(format!("{stem}.ppm")));
     }
 
-    let mut app = App::new(core, stem, dirs, args.scale);
+    // Preferências de vídeo (as mesmas da tela de ajustes do hub).
+    let mut video = arkan_library::Video::load(&args.data);
+    if let Some(s) = args.scale {
+        video.scale = s.clamp(1, 8);
+    }
+    let mut app = App::new(core, stem, dirs, args.data.clone(), video);
     app.load_sram();
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
@@ -143,7 +154,8 @@ struct App {
     core: Core,
     stem: String,
     dirs: Dirs,
-    scale: u32,
+    data: PathBuf,
+    video: arkan_library::Video,
     window: Option<Arc<Window>>,
     renderer: Option<video::Renderer>,
     audio: audio::Audio,
@@ -152,10 +164,24 @@ struct App {
     frame_dt: Duration,
     next_frame: Instant,
     scanlines: bool,
+    /// Diagnóstico: ARKAN_AUTOQUIT=<segundos> fecha o jogo sozinho.
+    quit_at: Option<Instant>,
+    /// Diagnóstico: ARKAN_MENU=<segundos> abre o menu sozinho (para capturas de tela).
+    menu_at: Option<Instant>,
+    had_focus: bool,
+    /// Nome do jogo para o menu ("The Legend of Zelda: A Link to the Past").
+    title: String,
+    menu: menu::Menu,
+    fonts: overlay::Fonts,
+    toast: Option<(String, Instant)>,
+    /// A camada de interface precisa ser redesenhada.
+    dirty: bool,
 }
 
+const TOAST: Duration = Duration::from_millis(2500);
+
 impl App {
-    fn new(core: Core, stem: String, dirs: Dirs, scale: u32) -> Self {
+    fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video) -> Self {
         let av = core.av();
         Self {
             audio: audio::Audio::new(av.timing.sample_rate),
@@ -165,11 +191,26 @@ impl App {
             audio_buf: Vec::with_capacity(4096),
             window: None,
             renderer: None,
-            scanlines: false,
+            scanlines: video.scanlines,
+            quit_at: std::env::var("ARKAN_AUTOQUIT")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|s| Instant::now() + Duration::from_secs_f64(s)),
             core,
+            title: arkan_library::display_title(&stem).0,
             stem,
             dirs,
-            scale,
+            data,
+            video,
+            menu: menu::Menu::new(),
+            had_focus: false,
+            menu_at: std::env::var("ARKAN_MENU")
+                .ok()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|s| Instant::now() + Duration::from_secs_f64(s)),
+            fonts: overlay::Fonts::new(),
+            toast: Some(("Esc abre o menu do Arkan".into(), Instant::now() + Duration::from_secs(4))),
+            dirty: true,
         }
     }
 
@@ -199,46 +240,183 @@ impl App {
         }
     }
 
-    fn status(&self, msg: &str) {
+    fn status(&mut self, msg: &str) {
         eprintln!("{msg}");
-        if let Some(w) = &self.window {
-            w.set_title(&format!("Arkan · {} · {msg}", self.stem));
+        self.toast = Some((msg.to_string(), Instant::now() + TOAST));
+        self.dirty = true;
+    }
+
+    /// Grava scanlines e tela cheia para a próxima vez (e para a tela de ajustes do hub).
+    fn save_video(&mut self) {
+        self.video.scanlines = self.scanlines;
+        if let Err(e) = self.video.save(&self.data) {
+            eprintln!("falha ao gravar preferências de vídeo: {e}");
         }
     }
 
-    /// Atalhos do frontend. Retorna `true` se a tecla foi consumida.
-    fn hotkey(&mut self, code: KeyCode, el: &ActiveEventLoop) -> bool {
-        match code {
-            KeyCode::Escape => {
-                self.save_sram();
-                el.exit();
-            }
-            KeyCode::F2 => match self.core.save_state().and_then(|s| Ok(std::fs::write(self.state_path(), s)?)) {
-                Ok(()) => self.status("estado salvo (slot 1)"),
-                Err(e) => self.status(&format!("falha ao salvar estado: {e}")),
+    fn items(&self) -> Vec<Item> {
+        let state = std::fs::metadata(self.state_path()).and_then(|m| m.modified()).ok();
+        vec![
+            Item { action: Action::Resume, label: "Continuar", value: String::new(), enabled: true },
+            Item { action: Action::Save, label: "Salvar estado", value: "slot 1".into(), enabled: true },
+            Item {
+                action: Action::Load,
+                label: "Carregar estado",
+                value: state.map(|t| ago(t.elapsed().unwrap_or_default())).unwrap_or_else(|| "vazio".into()),
+                enabled: state.is_some(),
             },
-            KeyCode::F4 => {
-                let res = std::fs::read(self.state_path())
-                    .map_err(arkan_libretro::Error::from)
-                    .and_then(|s| self.core.load_state(&s));
-                match res {
-                    Ok(()) => self.status("estado carregado (slot 1)"),
-                    Err(e) => self.status(&format!("falha ao carregar estado: {e}")),
+            Item { action: Action::Reset, label: "Reiniciar o jogo", value: String::new(), enabled: true },
+            Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true },
+            Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true },
+            Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true },
+        ]
+    }
+
+    fn open_menu(&mut self) {
+        if self.menu.open {
+            return;
+        }
+        self.menu.open = true;
+        self.menu.sel = 0;
+        self.input.clear();
+        self.toast = None;
+        self.dirty = true;
+    }
+
+    fn close_menu(&mut self) {
+        self.menu.open = false;
+        self.input.clear();
+        self.next_frame = Instant::now();
+        self.dirty = true;
+    }
+
+    fn quit(&mut self, el: &ActiveEventLoop) {
+        self.save_sram();
+        el.exit();
+    }
+
+    fn act(&mut self, a: Action, el: &ActiveEventLoop) {
+        match a {
+            Action::Resume => self.close_menu(),
+            Action::Save => {
+                self.close_menu();
+                self.save_state();
+            }
+            Action::Load => {
+                self.close_menu();
+                self.load_state();
+            }
+            Action::Reset => {
+                self.close_menu();
+                self.core.reset();
+                self.status("Jogo reiniciado");
+            }
+            Action::Scanlines => {
+                self.scanlines = !self.scanlines;
+                self.save_video();
+                self.dirty = true;
+            }
+            Action::Fullscreen => {
+                self.toggle_fullscreen();
+                self.dirty = true;
+            }
+            Action::Quit => self.quit(el),
+        }
+    }
+
+    fn menu_nav(&mut self, n: input::Nav, el: &ActiveEventLoop) {
+        use input::Nav;
+        if !self.menu.open {
+            if n == Nav::Menu {
+                self.open_menu();
+            }
+            return;
+        }
+        match n {
+            Nav::Up | Nav::Down => {
+                let items = self.items();
+                if self.menu.step(&items, if n == Nav::Up { -1 } else { 1 }) {
+                    self.dirty = true;
                 }
             }
+            Nav::Ok => {
+                let a = self.items()[self.menu.sel].action;
+                self.act(a, el);
+            }
+            Nav::Back | Nav::Menu => self.close_menu(),
+        }
+    }
+
+    fn save_state(&mut self) {
+        match self.core.save_state().and_then(|s| Ok(std::fs::write(self.state_path(), s)?)) {
+            Ok(()) => self.status("Estado salvo"),
+            Err(e) => self.status(&format!("Não foi possível salvar: {e}")),
+        }
+    }
+
+    fn load_state(&mut self) {
+        let res = std::fs::read(self.state_path())
+            .map_err(arkan_libretro::Error::from)
+            .and_then(|s| self.core.load_state(&s));
+        match res {
+            Ok(()) => self.status("Estado carregado"),
+            Err(_) => self.status("Nenhum estado salvo ainda"),
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if let Some(w) = &self.window {
+            // o estado da janela muda de forma assíncrona (Wayland): guardamos o pedido
+            self.video.fullscreen = !self.video.fullscreen;
+            w.set_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        self.save_video();
+    }
+
+    /// Redesenha o menu e o aviso, se algo mudou.
+    fn refresh_overlay(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let items = if self.menu.open { self.items() } else { vec![] };
+        let (Some(r), Some(w)) = (self.renderer.as_mut(), self.window.as_ref()) else { return };
+        if !self.menu.open && self.toast.is_none() {
+            r.set_overlay(None);
+        } else {
+            let (cw, ch) = r.size();
+            let s = w.scale_factor() as f32;
+            let mut c = overlay::Canvas::new(cw, ch);
+            if self.menu.open {
+                menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel);
+            }
+            if let Some((msg, _)) = &self.toast {
+                menu::toast(&mut c, &mut self.fonts, s, msg);
+            }
+            r.set_overlay(Some(&c));
+        }
+        w.request_redraw();
+    }
+
+    /// Atalhos do frontend. Retorna `true` se a tecla foi consumida.
+    fn hotkey(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Escape if self.menu.open => self.close_menu(),
+            KeyCode::Escape => self.open_menu(),
+            KeyCode::F2 => self.save_state(),
+            KeyCode::F4 => self.load_state(),
             KeyCode::F3 => {
                 self.scanlines = !self.scanlines;
-                self.status(if self.scanlines { "scanlines ligadas" } else { "scanlines desligadas" });
+                self.save_video();
+                self.status(if self.scanlines { "Scanlines ligadas" } else { "Scanlines desligadas" });
             }
             KeyCode::F5 => {
                 self.core.reset();
-                self.status("reset");
+                self.status("Jogo reiniciado");
             }
             KeyCode::F11 => {
-                if let Some(w) = &self.window {
-                    let fs = if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) };
-                    w.set_fullscreen(fs);
-                }
+                self.toggle_fullscreen();
+                self.dirty = true;
             }
             _ => return false,
         }
@@ -258,16 +436,25 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Libera a GPU e a janela enquanto o event loop (e a conexão com o Wayland)
+    /// ainda existe. Liberar depois faz o driver usar uma conexão já fechada e
+    /// derruba o processo ao sair.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.renderer = None;
+        self.window = None;
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let g = self.core.av().geometry;
-        let w = (g.base_width * self.scale) as f64;
+        let w = (g.base_width * self.video.scale) as f64;
         let h = (w / g.aspect() as f64).round();
         let attrs = Window::default_attributes()
             .with_title(format!("Arkan · {}", self.stem))
-            .with_inner_size(LogicalSize::new(w, h));
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -290,21 +477,37 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => {
-                self.save_sram();
-                el.exit();
-            }
+            WindowEvent::CloseRequested => self.quit(el),
             WindowEvent::Resized(size) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(size.width, size.height);
                 }
+                self.dirty = true;
             }
+            // Trocou de janela: pausa, como um console faz ao apertar o botão central.
+            // (só depois de o jogo ter tido foco: a janela pode abrir atrás do hub)
+            WindowEvent::Focused(true) => self.had_focus = true,
+            WindowEvent::Focused(false) if self.had_focus => self.open_menu(),
             WindowEvent::KeyboardInput {
                 event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat, .. },
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed && !repeat && self.hotkey(code, el) {
+                if pressed && !repeat && self.hotkey(code) {
+                    return;
+                }
+                if self.menu.open {
+                    use input::Nav;
+                    let nav = match code {
+                        KeyCode::ArrowUp => Some(Nav::Up),
+                        KeyCode::ArrowDown => Some(Nav::Down),
+                        KeyCode::Enter | KeyCode::Space | KeyCode::KeyX if !repeat => Some(Nav::Ok),
+                        KeyCode::Backspace | KeyCode::KeyZ if !repeat => Some(Nav::Back),
+                        _ => None,
+                    };
+                    if let (true, Some(n)) = (pressed, nav) {
+                        self.menu_nav(n, el);
+                    }
                     return;
                 }
                 self.input.key(code, pressed);
@@ -322,7 +525,28 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.input.poll_gamepads();
+        for n in self.input.take_nav() {
+            self.menu_nav(n, el);
+        }
         let now = Instant::now();
+        if self.quit_at.is_some_and(|t| now >= t) {
+            self.quit(el);
+            return;
+        }
+        if self.menu_at.is_some_and(|t| now >= t) {
+            self.menu_at = None;
+            self.open_menu();
+        }
+        if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.toast = None;
+            self.dirty = true;
+        }
+        self.refresh_overlay();
+        if self.menu.open {
+            // jogo pausado: só acorda para ler o controle
+            el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+            return;
+        }
         // Se o app travou (ex.: janela arrastada), não tenta "correr atrás" dos frames perdidos.
         if now > self.next_frame + self.frame_dt * 8 {
             self.next_frame = now;
@@ -339,5 +563,15 @@ impl ApplicationHandler for App {
             }
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+fn ago(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=59 => "agora".into(),
+        60..=3599 => format!("há {} min", s / 60),
+        3600..=86399 => format!("há {} h", s / 3600),
+        _ => format!("há {} dias", s / 86400),
     }
 }

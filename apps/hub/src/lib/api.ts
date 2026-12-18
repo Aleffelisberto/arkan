@@ -1,0 +1,98 @@
+// Cliente das rotas do arkan-hub. No app Tauri estas funções viram `invoke(...)`.
+
+export type Console = 'SNES' | 'PS1'
+
+export interface Game {
+  id: string
+  title: string
+  name: string
+  region: string | null
+  console: Console
+  file: string | null
+  size: number
+  thumb: string
+  system: string
+  playable: boolean
+  last: number
+  seconds: number
+  has_save: boolean
+  has_state: boolean
+}
+
+export interface State {
+  folders: string[]
+  games: Game[]
+  playing: { id: string; title: string; for: number } | null
+  core_ready: boolean
+  error: string | null
+  video: Video
+  data_dir: string
+  version: string
+}
+
+export interface Video {
+  scanlines: boolean
+  fullscreen: boolean
+  scale: number
+}
+
+export interface Suggestion {
+  path: string
+  label: string
+  count: number
+  added: boolean
+  titles: string[]
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const j = await r.json()
+  if (!r.ok) throw new Error(j.error ?? `erro ${r.status}`)
+  return j as T
+}
+
+export const api = {
+  state: () => call<State>('/api/state'),
+  suggest: () => call<Suggestion[]>('/api/suggest'),
+  addFolder: (path: string) => call<{ found: number; new: string[]; state: State }>('/api/folders', { path }),
+  removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),
+  rescan: () => call<State>('/api/rescan', {}),
+  setVideo: (v: Partial<Video>) => call<State>('/api/video', v),
+  clearLibrary: () => call<State>('/api/library/clear', {}),
+  launch: (id: string) => call<State>('/api/launch', { id }),
+}
+
+// Artes do libretro-thumbnails (sem chave). O servidor thumbnails.libretro.com
+// anda instável, então usamos o espelho oficial no GitHub.
+export type ThumbKind = 'Named_Boxarts' | 'Named_Titles' | 'Named_Snaps'
+export function thumb(g: Game, kind: ThumbKind): string {
+  const repo = g.system.replace(/ /g, '_')
+  return `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/${kind}/${encodeURIComponent(g.thumb)}.png`
+}
+
+export function playtime(s: number): { big: string; unit: string } {
+  if (s < 60) return { big: s ? '<1' : '0', unit: 'min' }
+  if (s < 3600) return { big: String(Math.round(s / 60)), unit: 'min' }
+  const h = s / 3600
+  return { big: h < 10 ? h.toFixed(1).replace('.', ',') : String(Math.round(h)), unit: 'h' }
+}
+
+export function ago(t: number): string {
+  if (!t) return 'nunca jogado'
+  const d = Date.now() / 1000 - t
+  if (d < 90) return 'agora há pouco'
+  if (d < 3600) return `há ${Math.round(d / 60)} min`
+  if (d < 86400) return `há ${Math.round(d / 3600)} h`
+  const days = Math.round(d / 86400)
+  return days == 1 ? 'ontem' : `há ${days} dias`
+}
+
+export function size(b: number): string {
+  if (b < 1024 * 1024) return `${Math.max(1, Math.round(b / 1024))} KB`
+  if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB`
+  return `${(b / 1024 / 1024 / 1024).toFixed(2).replace('.', ',')} GB`
+}

@@ -1,5 +1,6 @@
 //! Renderização do frame do core com wgpu (Metal no macOS, Vulkan/GL no Linux, DX12 no Windows).
 
+use crate::overlay::Canvas;
 use anyhow::{Context, Result};
 use arkan_libretro::Frame;
 use std::sync::Arc;
@@ -18,6 +19,9 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
+    /// Menu e avisos por cima do jogo; `None` quando não há nada para mostrar.
+    overlay: Option<FrameTexture>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
@@ -29,16 +33,25 @@ pub struct Renderer {
 impl Renderer {
     pub async fn new(window: Arc<Window>, aspect: f32) -> Result<Self> {
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
-        let surface = instance.create_surface(window).context("não foi possível criar a superfície")?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .context("nenhuma GPU compatível encontrada")?;
+        // Primeiro só as APIs principais (Vulkan, Metal, DX12). OpenGL fica de reserva
+        // para GPUs antigas: carregado à toa, ele prende recursos do Wayland até o fim.
+        let mut found = None;
+        for backends in [wgpu::Backends::PRIMARY, wgpu::Backends::GL] {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
+            let surface = instance.create_surface(window.clone()).context("não foi possível criar a superfície")?;
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                })
+                .await;
+            if let Some(adapter) = adapter {
+                found = Some((surface, adapter));
+                break;
+            }
+        }
+        let (surface, adapter) = found.context("nenhuma GPU compatível encontrada")?;
         let info = adapter.get_info();
         eprintln!("gpu: {} ({:?})", info.name, info.backend);
 
@@ -68,11 +81,6 @@ impl Renderer {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("blit"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("blit.wgsl").into()),
-        });
 
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
@@ -111,32 +119,35 @@ impl Renderer {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: "vs_main",
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: "fs_main",
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let make = |name: &str, src: &str, blend: Option<wgpu::BlendState>| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(name),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: "vs_main",
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: "fs_main",
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: config.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let pipeline = make("blit", include_str!("blit.wgsl"), None);
+        let overlay_pipeline = make("overlay", include_str!("overlay.wgsl"), Some(wgpu::BlendState::ALPHA_BLENDING));
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nearest"),
@@ -158,6 +169,8 @@ impl Renderer {
             queue,
             config,
             pipeline,
+            overlay_pipeline,
+            overlay: None,
             layout,
             sampler,
             params,
@@ -187,40 +200,54 @@ impl Renderer {
         }
         let stale = self.frame.as_ref().map_or(true, |t| t.width != f.width || t.height != f.height);
         if stale {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("frame"),
-                size: wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.tex_format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&Default::default());
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("frame"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.params.as_entire_binding() },
-                ],
-            });
-            self.frame = Some(FrameTexture { texture, bind_group, width: f.width, height: f.height });
+            self.frame = Some(self.texture("frame", f.width, f.height));
         }
         let t = self.frame.as_ref().expect("textura criada acima");
-        self.queue.write_texture(
-            wgpu::ImageCopyTexture {
-                texture: &t.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &f.rgba,
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * f.width), rows_per_image: Some(f.height) },
-            wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
-        );
+        write(&self.queue, t, &f.rgba);
+    }
+
+    /// Tamanho da janela em pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    /// Troca a camada de interface. `None` esconde.
+    pub fn set_overlay(&mut self, c: Option<&Canvas>) {
+        let Some(c) = c else {
+            self.overlay = None;
+            return;
+        };
+        if c.w == 0 || c.h == 0 {
+            return;
+        }
+        if self.overlay.as_ref().map_or(true, |t| t.width != c.w || t.height != c.h) {
+            self.overlay = Some(self.texture("overlay", c.w, c.h));
+        }
+        write(&self.queue, self.overlay.as_ref().unwrap(), &c.px);
+    }
+
+    fn texture(&self, label: &str, width: u32, height: u32) -> FrameTexture {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.tex_format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params.as_entire_binding() },
+            ],
+        });
+        FrameTexture { texture, bind_group, width, height }
     }
 
     /// Maior retângulo com a proporção do jogo que cabe na janela, centralizado.
@@ -274,9 +301,24 @@ impl Renderer {
                     pass.draw(0..3, 0..1);
                 }
             }
+            if let Some(o) = &self.overlay {
+                pass.set_viewport(0.0, 0.0, self.config.width as f32, self.config.height as f32, 0.0, 1.0);
+                pass.set_pipeline(&self.overlay_pipeline);
+                pass.set_bind_group(0, &o.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         output.present();
         Ok(())
     }
+}
+
+fn write(queue: &wgpu::Queue, t: &FrameTexture, rgba: &[u8]) {
+    queue.write_texture(
+        wgpu::ImageCopyTexture { texture: &t.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        rgba,
+        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * t.width), rows_per_image: Some(t.height) },
+        wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
+    );
 }

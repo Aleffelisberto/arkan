@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/arkan-libretro", "crates/arkan-run"]
+members = ["crates/arkan-libretro", "crates/arkan-library", "crates/arkan-run", "crates/arkan-hub"]
 
 [workspace.package]
 version = "0.1.0"
