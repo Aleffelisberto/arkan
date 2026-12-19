@@ -10,7 +10,7 @@ repository.workspace = true
 default = ["audio", "gamepad"]
 # No Linux, "audio" precisa de libasound2-dev e "gamepad" de libudev-dev.
 audio = ["dep:cpal"]
-gamepad = ["dep:gilrs"]
+gamepad = ["dep:gilrs", "dep:arkan-pad"]
 
 [dependencies]
 arkan-libretro = { path = "../arkan-libretro" }
@@ -23,4 +23,10 @@ winit = "0.30"
 wgpu = "22"
 cpal = { version = "0.15", optional = true }
 gilrs = { version = "0.11", optional = true }
+arkan-pad = { path = "../arkan-pad", optional = true }
 fontdue = "0.9"
+
+# Vibração no macOS: o gilrs não tem force feedback lá, então os controles GameSir recebem
+# o pedido direto pela interface HID deles (src/rumble.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi = { version = "2", default-features = false, features = ["macos-shared-device"] }

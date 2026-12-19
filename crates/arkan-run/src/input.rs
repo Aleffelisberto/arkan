@@ -12,6 +12,10 @@ pub enum Nav {
     Back,
     /// Botão central (Guide/PS/Home) ou Start + Select.
     Menu,
+    /// Select + RB: salva o estado no slot 1 (com o jogo rodando).
+    SaveState,
+    /// Select + LB: carrega o estado do slot 1.
+    LoadState,
 }
 
 /// Como os direcionais do teclado e do controle chegam ao console.
@@ -49,6 +53,15 @@ pub struct Input {
     hat: (i8, i8),
     #[cfg(feature = "gamepad")]
     gilrs: Option<gilrs::Gilrs>,
+    /// Pro Controller e controles no modo Switch, decodificados pelo `arkan-pad` (macOS).
+    #[cfg(feature = "gamepad")]
+    switch: Option<std::sync::mpsc::Receiver<arkan_pad::Event>>,
+    /// Select e Start segurados nesse controle (para os atalhos).
+    #[cfg(feature = "gamepad")]
+    switch_held: (bool, bool),
+    /// Vibração pelo force feedback do gilrs (Linux e Windows; no macOS ele não tem).
+    #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
+    ff: Option<(gilrs::ff::Effect, (u16, u16))>,
 }
 
 fn set(bits: &mut u16, button: u32, on: bool) {
@@ -174,6 +187,18 @@ impl Input {
             axes: [0.0; 4],
             #[cfg(feature = "gamepad")]
             hat: (0, 0),
+            #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
+            ff: None,
+            #[cfg(feature = "gamepad")]
+            switch: {
+                let (tx, rx) = std::sync::mpsc::channel();
+                arkan_pad::spawn(move |e| {
+                    let _ = tx.send(e);
+                });
+                Some(rx)
+            },
+            #[cfg(feature = "gamepad")]
+            switch_held: (false, false),
             #[cfg(feature = "gamepad")]
             gilrs: match gilrs::Gilrs::new() {
                 Ok(g) => {
@@ -210,17 +235,58 @@ impl Input {
         }
     }
 
+    /// Vibração pedida pelo core (motor forte, motor fraco), nos controles com force feedback.
+    /// No macOS não faz nada: lá a vibração vai pelo `rumble` (HID).
+    pub fn rumble(&mut self, s: (u16, u16)) {
+        #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
+        {
+            use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
+            if self.ff.as_ref().map(|f| f.1) == Some(s) || (self.ff.is_none() && s == (0, 0)) {
+                return;
+            }
+            // trocar a força é recriar o efeito; o antigo para ao ser descartado
+            self.ff = None;
+            let Some(g) = &mut self.gilrs else { return };
+            if s == (0, 0) {
+                return;
+            }
+            let pads: Vec<_> = g.gamepads().filter(|(_, p)| p.is_ff_supported()).map(|(id, _)| id).collect();
+            if pads.is_empty() {
+                return;
+            }
+            let play = Replay { play_for: Ticks::from_ms(1000), ..Default::default() };
+            let effect = EffectBuilder::new()
+                .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: s.0 }, scheduling: play, ..Default::default() })
+                .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: s.1 }, scheduling: play, ..Default::default() })
+                .repeat(Repeat::Infinitely)
+                .gamepads(&pads)
+                .finish(g);
+            if let Ok(e) = effect {
+                if e.play().is_ok() {
+                    self.ff = Some((e, s));
+                }
+            }
+        }
+        #[cfg(not(all(feature = "gamepad", not(target_os = "macos"))))]
+        let _ = s;
+    }
+
     /// Lê os eventos pendentes dos controles. Chamar uma vez por iteração do loop.
     pub fn poll_gamepads(&mut self) {
         #[cfg(feature = "gamepad")]
         {
             use gilrs::{Axis, Button, EventType};
-            let Some(g) = &mut self.gilrs else { return };
             // (evento, Select segurado, Start segurado, nome do controle)
             let mut events = Vec::new();
-            while let Some(ev) = g.next_event() {
-                let gp = g.gamepad(ev.id);
-                events.push((ev.event, gp.is_pressed(Button::Select), gp.is_pressed(Button::Start), gp.name().to_string()));
+            if let Some(g) = &mut self.gilrs {
+                while let Some(ev) = g.next_event() {
+                    let gp = g.gamepad(ev.id);
+                    // lido pelo arkan-pad (o gilrs decodifica errado): ignora aqui
+                    if arkan_pad::ours(gp.vendor_id(), gp.product_id()) {
+                        continue;
+                    }
+                    events.push((ev.event, gp.is_pressed(Button::Select), gp.is_pressed(Button::Start), gp.name().to_string()));
+                }
             }
             for (event, select_held, start_held, name) in events {
                 match event {
@@ -241,51 +307,85 @@ impl Input {
                             self.pad_button(b, on, select_held, start_held);
                         }
                     }
-                    EventType::AxisChanged(Axis::RightStickX, v, _) => self.axes[2] = v,
-                    EventType::AxisChanged(Axis::RightStickY, v, _) => self.axes[3] = v,
-                    EventType::AxisChanged(Axis::LeftStickX, v, _) => {
-                        self.axes[0] = v;
-                        if self.mode == Mode::Digital {
-                            set(&mut self.pad, J::LEFT, v < -0.5);
-                            set(&mut self.pad, J::RIGHT, v > 0.5);
-                        }
-                    }
-                    EventType::AxisChanged(Axis::LeftStickY, v, _) => {
-                        self.axes[1] = v;
-                        // Um passo por empurrão: só conta de novo depois de voltar ao centro (< 0,3).
-                        let dir = if v > 0.5 {
-                            1
-                        } else if v < -0.5 {
-                            -1
-                        } else if v.abs() < 0.3 {
-                            0
-                        } else {
-                            self.stick_nav
-                        };
-                        if dir != self.stick_nav {
-                            match dir {
-                                1 => self.nav.push(Nav::Up),
-                                -1 => self.nav.push(Nav::Down),
-                                _ => {}
-                            }
-                            self.stick_nav = dir;
-                        }
-                        if self.mode == Mode::Digital {
-                            set(&mut self.pad, J::UP, v > 0.5);
-                            set(&mut self.pad, J::DOWN, v < -0.5);
-                        }
-                    }
+                    EventType::AxisChanged(a, v, _) => self.pad_axis(a, v),
                     EventType::Connected => eprintln!("controle conectado: {name}"),
-                    EventType::Disconnected => {
-                        eprintln!("controle desconectado");
-                        self.pad = 0;
-                        self.axes = [0.0; 4];
-                        self.hat = (0, 0);
-                    }
+                    EventType::Disconnected => self.pad_lost(),
                     _ => {}
                 }
             }
+            // Pro Controller e modo Switch (macOS), lidos pelo arkan-pad
+            let switch: Vec<arkan_pad::Event> = self.switch.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+            for e in switch {
+                match e {
+                    arkan_pad::Event::Button(b, on) => {
+                        match b {
+                            Button::Select => self.switch_held.0 = on,
+                            Button::Start => self.switch_held.1 = on,
+                            _ => {}
+                        }
+                        let (select, start) = self.switch_held;
+                        self.pad_button(b, on, select, start);
+                    }
+                    arkan_pad::Event::Axis(a, v) => self.pad_axis(a, v),
+                    arkan_pad::Event::Connected(name) => eprintln!("controle conectado: {name}"),
+                    arkan_pad::Event::Disconnected => {
+                        self.switch_held = (false, false);
+                        self.pad_lost();
+                    }
+                }
+            }
         }
+    }
+
+    /// Analógicos (y para cima): guarda o valor e, conforme o modo, aperta o direcional.
+    #[cfg(feature = "gamepad")]
+    fn pad_axis(&mut self, a: gilrs::Axis, v: f32) {
+        use gilrs::Axis;
+        match a {
+            Axis::RightStickX => self.axes[2] = v,
+            Axis::RightStickY => self.axes[3] = v,
+            Axis::LeftStickX => {
+                self.axes[0] = v;
+                if self.mode == Mode::Digital {
+                    set(&mut self.pad, J::LEFT, v < -0.5);
+                    set(&mut self.pad, J::RIGHT, v > 0.5);
+                }
+            }
+            Axis::LeftStickY => {
+                self.axes[1] = v;
+                // Um passo por empurrão: só conta de novo depois de voltar ao centro (< 0,3).
+                let dir = if v > 0.5 {
+                    1
+                } else if v < -0.5 {
+                    -1
+                } else if v.abs() < 0.3 {
+                    0
+                } else {
+                    self.stick_nav
+                };
+                if dir != self.stick_nav {
+                    match dir {
+                        1 => self.nav.push(Nav::Up),
+                        -1 => self.nav.push(Nav::Down),
+                        _ => {}
+                    }
+                    self.stick_nav = dir;
+                }
+                if self.mode == Mode::Digital {
+                    set(&mut self.pad, J::UP, v > 0.5);
+                    set(&mut self.pad, J::DOWN, v < -0.5);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(feature = "gamepad")]
+    fn pad_lost(&mut self) {
+        eprintln!("controle desconectado");
+        self.pad = 0;
+        self.axes = [0.0; 4];
+        self.hat = (0, 0);
     }
 
     /// Um botão do controle (físico ou do direcional em eixo): menu do Arkan e joypad.
@@ -302,7 +402,13 @@ impl Input {
                 Button::Mode => self.nav.push(Nav::Menu),
                 Button::Start if select_held => self.nav.push(Nav::Menu),
                 Button::Select if start_held => self.nav.push(Nav::Menu),
+                Button::RightTrigger if select_held => self.nav.push(Nav::SaveState),
+                Button::LeftTrigger if select_held => self.nav.push(Nav::LoadState),
                 _ => {}
+            }
+            // o RB/LB do atalho não chega ao jogo
+            if select_held && matches!(b, Button::RightTrigger | Button::LeftTrigger) {
+                return;
             }
         }
         for id in self.padmap.iter().filter(|(p, _)| *p == b).map(|(_, id)| *id).collect::<Vec<_>>() {
@@ -354,6 +460,20 @@ impl Input {
 mod tests {
     use super::*;
     use gilrs::Button::{DPadDown as D, DPadUp as U};
+
+    #[test]
+    fn select_plus_bumpers_are_state_hotkeys() {
+        use gilrs::Button::*;
+        let mut i = Input::new(super::Mode::Digital, &arkan_library::controls::Controls::default());
+        i.pad_button(RightTrigger, true, true, false);
+        i.pad_button(LeftTrigger, true, true, false);
+        assert_eq!(i.take_nav(), vec![Nav::SaveState, Nav::LoadState]);
+        // o RB do atalho não chega ao jogo; sem Select, chega
+        assert_eq!(i.state()[0], 0);
+        i.pad_button(RightTrigger, true, false, false);
+        assert!(i.take_nav().is_empty());
+        assert_ne!(i.state()[0], 0);
+    }
 
     #[test]
     fn hat_axis_becomes_buttons() {

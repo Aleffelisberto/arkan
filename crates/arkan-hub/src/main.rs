@@ -202,6 +202,12 @@ impl Hub {
                     "has_state": saves.join(format!("{stem}.state1")).exists(),
                     // "Continuar de onde parou": estado gravado sozinho ao sair do jogo
                     "has_resume": saves.join(format!("{stem}.auto.state")).exists(),
+                    // ponto de "continuar" da sessão anterior (segundos desde 1970), para voltar a ele
+                    "prev_resume": std::fs::metadata(saves.join(format!("{stem}.auto.prev.state")))
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()),
                     // ajustes só deste jogo; null segue o geral
                     "settings": {"resolution": gs.resolution, "widescreen": gs.widescreen},
                     "cheevos": arkan_cheevos::GameProgress::load(&self.data, &stem)
@@ -563,6 +569,15 @@ fn ensure_core(data: &Path, c: Console) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Posição e tamanho da janela do app (`window.json`, gravado pelo `arkan-app`) no
+/// formato do `--window` do runtime. Só vale quando o hub foi aberto pelo app.
+fn app_window(data: &Path) -> Option<String> {
+    std::env::var_os("ARKAN_APP")?;
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("window.json")).ok()?).ok()?;
+    let n = |k: &str| v[k].as_f64();
+    Some(format!("{},{},{},{}", n("x")?, n("y")?, n("w")?, n("h")?))
+}
+
 fn runtime_bin() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     exe.with_file_name(if cfg!(windows) { "arkan-run.exe" } else { "arkan-run" })
@@ -602,6 +617,10 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
         cmd.arg("--core").arg(&core).arg("--rom").arg(&game.path).arg("--data").arg(&data);
         if resume {
             cmd.arg("--resume");
+        }
+        // aberto pelo app do Arkan: o jogo ocupa o lugar exato da janela dele
+        if let Some(g) = app_window(&data) {
+            cmd.arg("--window").arg(g);
         }
         cmd.spawn().with_context(|| format!("não foi possível abrir {}", bin.display()))
     })();
@@ -665,6 +684,25 @@ const EXIT_RESTART: i32 = 75;
 
 /// "Forçar fechar": mata o processo do jogo (para quando o emulador trava). O que não foi
 /// salvo desde o último save do jogo se perde.
+/// Troca `<jogo>.auto.state` com `<jogo>.auto.prev.state` (sem o atual, só traz o anterior).
+fn swap_resume(saves: &Path, stem: &str) -> std::io::Result<()> {
+    let cur = saves.join(format!("{stem}.auto.state"));
+    let prev = saves.join(format!("{stem}.auto.prev.state"));
+    if !prev.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "não há ponto anterior"));
+    }
+    if !cur.exists() {
+        return std::fs::rename(&prev, &cur);
+    }
+    let tmp = saves.join(format!(".{stem}.auto.swap"));
+    std::fs::rename(&cur, &tmp)?;
+    if let Err(e) = std::fs::rename(&prev, &cur) {
+        let _ = std::fs::rename(&tmp, &cur);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &prev)
+}
+
 fn force_close(hub: &Mutex<Hub>) -> Result<()> {
     let child = lock(hub).playing.as_ref().map(|p| p.child.clone()).context("nenhum jogo aberto")?;
     let res = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
@@ -901,6 +939,9 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             if let Some(x) = b["ps2_bios_intro"].as_bool() {
                 v.ps2_bios_intro = x;
             }
+            if let Some(x) = b["rumble"].as_bool() {
+                v.rumble = x;
+            }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
                 Err(e) => err(format!("não foi possível gravar os ajustes: {e}")),
@@ -927,6 +968,19 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
                         Err(e) => err(format!("não foi possível gravar o ajuste do jogo: {e}")),
                     }
                 }
+            }
+        }
+        (Method::Post, "/api/resume/previous") => {
+            // troca o ponto de "continuar" com o da sessão anterior (de novo desfaz)
+            let b = body_json(&mut req);
+            let h = lock(hub);
+            match h.games.iter().find(|g| Some(g.id.as_str()) == b["id"].as_str()) {
+                None => err("jogo não encontrado"),
+                Some(g) if h.playing.as_ref().is_some_and(|p| p.id == g.id) => err("feche o jogo antes de trocar o ponto"),
+                Some(g) => match swap_resume(&h.data.join("saves"), &Hub::save_stem(g)) {
+                    Ok(()) => json(h.state_json(), 200),
+                    Err(e) => err(format!("não foi possível trocar o ponto: {e}")),
+                },
             }
         }
         (Method::Post, "/api/controls") => {
@@ -1118,6 +1172,22 @@ fn main() -> Result<()> {
             watch_folders(hub)
         }
     });
+    // Aberto pelo app (janela própria): se o app sumir, o hub sai junto, mas só depois que o
+    // jogo em andamento fechar (o tempo de jogo é anotado quando ele termina).
+    #[cfg(unix)]
+    if std::env::var_os("ARKAN_APP").is_some() {
+        let hub = hub.clone();
+        let parent = std::os::unix::process::parent_id();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if std::os::unix::process::parent_id() != parent {
+                let h = lock(&hub);
+                if h.playing.is_none() && !h.launching {
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow::anyhow!("porta {port} ocupada? {e}"))?;
     let srv = Arc::new(Server_ { ui, port, token: token.unwrap_or_else(random_token) });
     let url = format!("http://127.0.0.1:{port}/");
@@ -1134,4 +1204,30 @@ fn main() -> Result<()> {
         std::thread::spawn(move || handle(&hub, &srv, req));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_resume_trades_and_undoes() {
+        let dir = std::env::temp_dir().join(format!("arkan-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cur, prev) = (dir.join("J.auto.state"), dir.join("J.auto.prev.state"));
+        assert!(swap_resume(&dir, "J").is_err());
+        std::fs::write(&cur, "novo").unwrap();
+        std::fs::write(&prev, "velho").unwrap();
+        swap_resume(&dir, "J").unwrap();
+        assert_eq!((std::fs::read_to_string(&cur).unwrap(), std::fs::read_to_string(&prev).unwrap()), ("velho".into(), "novo".into()));
+        swap_resume(&dir, "J").unwrap();
+        assert_eq!(std::fs::read_to_string(&cur).unwrap(), "novo");
+        // sem o atual: só traz o anterior
+        std::fs::remove_file(&cur).unwrap();
+        swap_resume(&dir, "J").unwrap();
+        assert!(cur.exists() && !prev.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

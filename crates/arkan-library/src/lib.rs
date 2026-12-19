@@ -729,6 +729,8 @@ pub struct Video {
     pub ps2_enhanced: bool,
     /// PS2: mostra a abertura da BIOS ao ligar (o core pula por padrão, com o Fast Boot).
     pub ps2_bios_intro: bool,
+    /// Vibração do controle, quando o jogo pede (PS1, PS2 e o Rumble Pak do N64).
+    pub rumble: bool,
 }
 
 impl Default for Video {
@@ -747,6 +749,7 @@ impl Default for Video {
             postfx: PostFx::AaColor,
             ps2_enhanced: true,
             ps2_bios_intro: false,
+            rumble: true,
         }
     }
 }

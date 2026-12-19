@@ -29,14 +29,29 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | `crates/arkan-libretro` | Carrega um core libretro, roda frames, converte vídeo para RGBA8, coleta áudio, save state e SRAM; contexto Vulkan para cores que renderizam pela GPU |
 | `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
 | `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
-| `crates/arkan-hub` | Servidor local que serve a interface no navegador e abre o `arkan-run`. Ponte até o app Tauri |
+| `crates/arkan-hub` | Servidor local que serve a interface e abre o `arkan-run` |
+| `crates/arkan-app` | App de janela própria (tao + WebView do sistema): mostra o hub sem navegador e faz o jogo abrir em cima da mesma janela |
 | `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos: login por token, conquistas durante o jogo (também sem internet, enviadas depois) e o retrato que a tela "Conquistas" do hub mostra |
-| `apps/hub` | Interface do hub (Svelte 5 + Vite), a mesma que vai para o Tauri |
+| `crates/arkan-pad` | Lê direto pelo HID os controles que o macOS lê errado: Pro Controller e controles no modo Switch (como o GameSir Nova Lite) |
+| `apps/hub` | Interface do hub (Svelte 5 + Vite) |
+
+## App (macOS)
+
+```sh
+scripts/macos-app.sh --install   # monta target/Arkan.app e copia para ~/Applications
+```
+
+O `Arkan.app` abre o hub numa janela própria (WebView do sistema, sem navegador) e leva junto o
+hub, o runtime, a interface e o MoltenVK, então o PS2 não depende do Homebrew depois de montado.
+O jogo abre exatamente em cima da janela do app, no mesmo tamanho e lugar; o app sai da frente
+enquanto você joga e volta quando o jogo fecha. Fechar o app (Cmd+Q) encerra o hub junto.
+Os dados continuam em `~/Library/Application Support/arkan`. `ARKAN_DATA` e `ARKAN_PORT` abrem o
+app com outra pasta de dados e outra porta (testes).
 
 ## Rodando o hub (versão no navegador)
 
-Enquanto o app Tauri não está pronto, o hub roda numa janela do Chrome/Chromium em modo app,
-servida por um servidor local. Nada é instalado no sistema.
+Sem o app, o hub roda numa janela do Chrome/Chromium em modo app, servida por um servidor
+local. Nada é instalado no sistema.
 
 ```sh
 cd apps/hub && npm install && npm run build && cd ../..
@@ -133,7 +148,18 @@ No N64 as setas e o analógico esquerdo do controle movem o analógico do consol
 fica no Z e o B no A, como no RetroArch.
 
 Controles (DualSense, Xbox, 8BitDo...) são detectados automaticamente. No controle, o menu abre
-pelo botão central (Guide/PS/Home) ou Start + Select.
+pelo botão central (Guide/PS/Home) ou Start + Select; Select + RB salva o estado e Select + LB
+carrega (o RB/LB do atalho não chega ao jogo). O controle vibra quando o jogo pede (PS1, PS2
+e o Rumble Pak do N64). No Mac funciona com Pro Controller e controles no modo Switch (como o
+GameSir Nova Lite), DualShock 4 e DualSense por cabo ou receptor; o modo Android dos GameSir
+não tem vibração. No modo Switch, o Arkan decodifica o controle por conta própria (o macOS
+lê os botões errado nesse modo); `cargo run --release -p arkan-pad --example pad-events` mostra
+o que ele está lendo. Desliga em Ajustes ou no menu do jogo, e
+`arkan-run --rumble-test` testa sem jogo.
+
+O Arkan grava sozinho o ponto de "Continuar" a cada 5 minutos (`ARKAN_AUTOSAVE_SECS` muda o
+intervalo) e ao sair. O ponto da sessão anterior fica guardado: se algo der errado, o card
+"Tempo de jogo" do hub tem "Ponto anterior", que troca os dois (apertar de novo desfaz).
 
 O menu do Arkan pausa o jogo e tem continuar, salvar e carregar estado, reiniciar, scanlines,
 tela cheia e sair para o Arkan (gravando o save do cartucho). Trocar de janela também pausa.

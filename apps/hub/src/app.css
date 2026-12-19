@@ -193,7 +193,7 @@ svg{display:block}
 .btn.danger:focus,.li.danger:focus{box-shadow:0 0 0 3px #ff8a8a}
 .li.danger .v{color:#ff8a8a}
 /* "Começar do início" no cartão de progresso */
-.card .fresh{margin-top:auto;align-self:flex-start}
+.card .fresh{margin-top:auto;display:flex;flex-wrap:wrap;gap:6px}
 .playing .btns{margin-top:18px}
 
 /* ajustes por jogo no cartão de progresso */

@@ -251,10 +251,34 @@ unsafe fn option_def(key: *const c_char, desc: *const c_char, info: *const c_cha
 /// Quantos cores estão carregados no processo (para distinguir "outra thread" de "nenhum core").
 static ACTIVE_CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Vibração pedida pelo core, por porta: [motor forte, motor fraco] (0..=65535). Atômicos e
+/// fora do contexto por thread: o core de PS2 pede a vibração da thread do EE.
+static RUMBLE: [[std::sync::atomic::AtomicU16; 2]; 2] = [
+    [std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0)],
+    [std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0)],
+];
+
+unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
+    match RUMBLE.get(port as usize).and_then(|p| p.get(effect as usize)) {
+        Some(m) => {
+            m.store(strength, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     use ffi::*;
 
     match cmd {
+        ENV_GET_RUMBLE_INTERFACE => {
+            if data.is_null() {
+                return false;
+            }
+            (*(data as *mut retro_rumble_interface)).set_rumble_state = set_rumble_state;
+            true
+        }
         ENV_GET_CAN_DUPE => {
             if data.is_null() {
                 return false;
@@ -875,6 +899,9 @@ impl Core {
         (api.set_controller_port_device)(0, ffi::RETRO_DEVICE_JOYPAD);
 
         ACTIVE_CORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for m in RUMBLE.iter().flatten() {
+            m.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(Core {
             api,
             av: av.into(),
@@ -942,6 +969,12 @@ impl Core {
     /// Analógicos para os próximos frames: por porta, [esq. x, esq. y, dir. x, dir. y].
     pub fn set_analog(&mut self, analog: [[i16; 4]; 2]) {
         with_ctx(|c| c.analog = analog);
+    }
+
+    /// Vibração que o core pediu para a porta (0 ou 1): (motor forte, motor fraco).
+    pub fn rumble(&self, port: usize) -> (u16, u16) {
+        let p = &RUMBLE[port.min(1)];
+        (p[0].load(std::sync::atomic::Ordering::Relaxed), p[1].load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn run_frame(&mut self, input: [u16; 2]) {

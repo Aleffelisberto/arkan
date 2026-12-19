@@ -31,6 +31,7 @@
   // confirmações de dois toques
   let confirmStop = $state(false)
   let confirmRemove = $state<string | null>(null)
+  let confirmPrev = $state<string | null>(null)
   let toast = $state<{ msg: string; err: boolean; id: number } | null>(null)
   let launching = $state<string | null>(null)
   let clock = $state('')
@@ -241,6 +242,20 @@
   const cycle = (d: number) => setCon(CONS[(CONS.indexOf(con) + d + CONS.length) % CONS.length])
 
   // ---------------------------------------------------------------- ações
+  /** Troca o ponto de "continuar" com o da sessão anterior (dois toques; de novo desfaz). */
+  async function previousResume(g: Game) {
+    if (confirmPrev !== g.id) {
+      snd('bump')
+      confirmPrev = g.id
+      return
+    }
+    confirmPrev = null
+    if (await act(() => api.previousResume(g.id))) {
+      snd('ok')
+      say(`${g.title}: "Continuar" agora volta ao ponto anterior. Aperte de novo para desfazer.`)
+    }
+  }
+
   async function launch(g: Game, resume = g.has_resume) {
     if (st?.playing || launching) return say('Já tem um jogo aberto.', true)
     snd('launch')
@@ -796,10 +811,18 @@
               <h3>Tempo de jogo</h3>
               <div class="big">{playtime(selGame.seconds).big}<small>{playtime(selGame.seconds).unit}</small></div>
               <div class="sub">{ago(selGame.last)}</div>
+              <div class="fresh">
               {#if selGame.has_resume}
                 <!-- "Continuar" volta ao ponto gravado ao sair; aqui ignora esse ponto -->
-                <button class="btn sm fresh" data-f onclick={() => launch(selGame!, false)}>Começar do início</button>
+                <button class="btn sm" data-f onclick={() => launch(selGame!, false)}>Começar do início</button>
               {/if}
+              {#if selGame.prev_resume}
+                <!-- troca com o ponto da sessão anterior; apertar de novo desfaz -->
+                <button class="btn sm" class:danger={confirmPrev === selGame.id} data-f onblur={() => (confirmPrev = null)} onclick={() => previousResume(selGame!)}>
+                  {confirmPrev === selGame.id ? `De novo: ${ago(selGame.prev_resume)}` : 'Ponto anterior'}
+                </button>
+              {/if}
+              </div>
             </div>
             <div class="card">
               <h3>Progresso</h3>
@@ -1067,6 +1090,9 @@
             </button>
             <button class="opt" data-f onclick={() => setVideo({ ps2_bios_intro: !st?.video.ps2_bios_intro })}>
               <div><b>Abertura do PS2</b>mostra a animação da BIOS (os cubos e o som de ligar) antes do jogo · "Continuar de onde parou" pula a abertura de qualquer jeito</div><span class="tg" class:on={st?.video.ps2_bios_intro}></span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ rumble: !st?.video.rumble })}>
+              <div><b>Vibração do controle</b>quando o jogo pede: PS1, PS2 e o Rumble Pak do N64 · no Mac: controles no modo Switch, DualShock 4 e DualSense (o modo Android dos GameSir não vibra)</div><span class="tg" class:on={st?.video.rumble}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ ps1_resolution: nextGeneral('PS1') })}>
               <div><b>Resolução do PS1</b>acima da nativa, desenha pela GPU e corrige os polígonos tremendo · 3× é 720p, 5× passa de 1080p · jogos 2D quase não mudam</div>
