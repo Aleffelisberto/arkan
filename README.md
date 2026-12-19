@@ -35,10 +35,24 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | `crates/arkan-pad` | Lê direto pelo HID os controles que o macOS lê errado: Pro Controller e controles no modo Switch (como o GameSir Nova Lite) |
 | `apps/hub` | Interface do hub (Svelte 5 + Vite) |
 
+## Baixar (macOS)
+
+As versões ficam em [Releases](https://github.com/Aleffelisberto/arkan/releases): baixe o
+`.dmg`, arraste o Arkan para Aplicativos e, na primeira vez, libere em Ajustes do Sistema ›
+Privacidade e Segurança › Abrir Mesmo Assim (o app ainda não é notarizado pela Apple). Precisa
+de Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro, com os ajustes do Arkan.
+
+Para publicar uma versão: `git tag v0.2.0 && git push origin v0.2.0`. O fluxo
+`.github/workflows/release.yml` monta o app num macOS 14 (para abrir em mais Macs), compila os
+cores, gera o `.dmg` e cria a Release. Rodando o fluxo à mão, o `.dmg` fica como artefato.
+
 ## App (macOS)
 
+Para compilar você mesmo, com Xcode Command Line Tools, Rust, Node e Homebrew instalados:
+
 ```sh
-scripts/macos-app.sh --install   # monta target/Arkan.app e copia para ~/Applications
+scripts/macos-app.sh --install           # monta target/Arkan.app e copia para ~/Applications
+scripts/macos-app.sh --cores --dmg       # com os cores de PS2/N64 dentro, e o .dmg
 ```
 
 O `Arkan.app` abre o hub numa janela própria (WebView do sistema, sem navegador) e leva junto o
@@ -47,6 +61,10 @@ O jogo abre exatamente em cima da janela do app, no mesmo tamanho e lugar; o app
 enquanto você joga e volta quando o jogo fecha. Fechar o app (Cmd+Q) encerra o hub junto.
 Os dados continuam em `~/Library/Application Support/arkan`. `ARKAN_DATA` e `ARKAN_PORT` abrem o
 app com outra pasta de dados e outra porta (testes).
+
+O logo fica em `assets/`: `logo.svg` (a marca), `logo-wordmark.svg` (marca + nome),
+`icon.svg` (ícone do app, também usado na aba do hub) e `Arkan.icns`, gerado do `icon.svg` em
+todos os tamanhos com `iconutil`.
 
 ## Rodando o hub (versão no navegador)
 

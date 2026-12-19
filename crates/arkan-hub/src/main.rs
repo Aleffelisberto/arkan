@@ -442,8 +442,15 @@ fn core_file(c: Console) -> String {
     format!("{}_libretro.{ext}", core_name(c))
 }
 
+/// Onde fica o emulador. O que vem dentro do app (`Contents/Resources/cores`, os de PS2 e N64
+/// já com os ajustes do Arkan) vale mais que o da pasta de dados, para uma versão nova do app
+/// trazer a sua; sem ele, o da pasta de dados, baixado do buildbot ou compilado pelos scripts.
 fn core_path(data: &Path, c: Console) -> PathBuf {
-    data.join("cores").join(core_file(c))
+    let file = core_file(c);
+    if let Some(b) = runtime_bin().parent().map(|d| d.join("../Resources/cores").join(&file)).filter(|p| p.exists()) {
+        return b;
+    }
+    data.join("cores").join(file)
 }
 
 /// BIOS do PS1 na pasta `system` (o SwanStation acha a certa pelo conteúdo).

@@ -10,7 +10,7 @@ repository.workspace = true
 name = "arkan-app"
 path = "src/main.rs"
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 tao = "0.38"
 wry = "0.58"
 ureq = "2"

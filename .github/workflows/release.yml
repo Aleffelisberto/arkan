@@ -1,0 +1,67 @@
+name: release
+
+# Monta o Arkan.app (com os cores de PS2 e N64 ajustados dentro) e o .dmg.
+# Numa tag v*, publica o .dmg numa Release do GitHub; rodando à mão, deixa como artefato.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    # Apple Silicon. As bibliotecas do Homebrew (MoltenVK e o loader do Vulkan) saem feitas
+    # para o macOS da máquina: uma versão mais antiga aqui deixa o app abrir em mais Macs.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/hub/package-lock.json
+
+      # código e objetos dos cores de PS2 e N64: o primeiro build leva vários minutos
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/arkan
+          key: cores-${{ runner.os }}-${{ hashFiles('scripts/build-ps2-core.sh', 'scripts/build-n64-core.sh', 'patches/**') }}
+
+      - name: Vulkan (MoltenVK)
+        run: brew install molten-vk vulkan-loader
+
+      - name: Monta o app e o dmg
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export ARKAN_VERSION="${GITHUB_REF_NAME#v}"; fi
+          scripts/macos-app.sh --cores --dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arkan-macos
+          path: target/Arkan-*.dmg
+
+      - name: Publica na Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DMG=$(ls target/Arkan-*.dmg)
+          MINOS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' target/Arkan.app/Contents/Info.plist)
+          cat > notes.md <<EOF
+          ## Instalar
+
+          1. Baixe o \`$(basename "$DMG")\` abaixo, abra e arraste o **Arkan** para **Aplicativos**.
+          2. Na primeira vez, o macOS avisa que não pode verificar o app (ele ainda não é notarizado pela Apple). Abra **Ajustes do Sistema › Privacidade e Segurança** e clique em **Abrir Mesmo Assim**. Ou, no Terminal: \`xattr -dr com.apple.quarantine /Applications/Arkan.app\`.
+          3. No Arkan, adicione a pasta com os seus jogos. As BIOS (PS1 e PS2) vão na mesma pasta: o Arkan as encontra e copia.
+
+          Precisa de um Mac com Apple Silicon (M1 ou mais novo) e macOS $MINOS ou mais recente. Os emuladores de PS2 e N64 já vêm dentro do app, com os ajustes do Arkan; os outros são baixados no primeiro jogo de cada console. Jogos e BIOS não vêm junto.
+
+          Prefere compilar? Veja o README: \`scripts/macos-app.sh --install\`.
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$DMG" --title "Arkan ${GITHUB_REF_NAME}" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" "$DMG" --clobber
