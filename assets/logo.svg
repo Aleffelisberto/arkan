@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Arkan: um "A" em arco, com o losango do hub no lugar da barra -->
+  <defs>
+    <clipPath id="feet"><rect x="0" y="0" width="512" height="452"/></clipPath>
+  </defs>
+  <polyline points="96,560 256,84 416,560" fill="none" stroke="#fff" stroke-width="44" stroke-linejoin="miter" stroke-miterlimit="10" clip-path="url(#feet)"/>
+  <rect x="226" y="296" width="60" height="60" fill="#fff" transform="rotate(45 256 326)"/>
+</svg>
