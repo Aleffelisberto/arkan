@@ -65,6 +65,17 @@ Registro das decisões tomadas antes do código, para consulta.
 - **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna). Cores corrigidas para a tela do
   aparelho por padrão (`mgba_color_correction=GBA`): os jogos foram pintados para uma tela
   escura e sem isso saem estourados num monitor.
+- **Realce dos consoles 3D:** um passe a mais (`post.wgsl`) na resolução do jogo, antes de
+  esticar: FXAA "lite" (5 + 4 leituras, só onde há contraste) e vibrance. Feito no Arkan e
+  não no core para valer igual em PS1, N64 e PS2. No PS2 vêm junto, do core, o filtro
+  anisotrópico 16× e o blending "High": na cena das orbs do God of War em 2×, 105 → ~95 fps
+  sem janela e 60 cravados com janela.
+- **Controles no hub:** o Chrome do macOS não expõe todo gamepad à página (um "HID gamepad"
+  genérico não aparece em `getGamepads()`). O hub lê os controles com o gilrs, como o
+  runtime, e a página pergunta em `/api/pad`; o Chrome fica como fonte extra. Direcionais
+  que chegam como eixo (hat) viram os 4 botões no hub e no jogo. GameSir Nova Lite no Mac:
+  só o modo Android (luz verde-clara; Menu + View por 2 s troca) funciona. O XInput não tem
+  driver no macOS e o NS Pro manda lixo sem o handshake do Switch.
 - **Filtros 2D (SNES, GBA):** num shader só (`blit.wgsl`), sem a cadeia de shaders do
   RetroArch. O padrão é o "sharp bilinear", que deixa todos os pixels do mesmo tamanho em
   escala quebrada (tela cheia) sem borrar. TV de tubo só no SNES (feixe gaussiano que
@@ -121,6 +132,17 @@ Registro das decisões tomadas antes do código, para consulta.
     RetroArch), a partir do mapa de memória do core (`SET_MEMORY_MAPS`) ou, sem mapa, dos
     blocos de `retro_get_memory_data`. Assim os endereços batem com os que os autores das
     conquistas testaram. Se o core não expõe nada, as conquistas ficam desligadas com aviso.
+    Alguns cores só alocam a RAM no primeiro frame (o Mupen64Plus-Next no N64): sem a RAM
+    principal nem mapa, o runtime tenta de novo a cada frame por até 300 frames.
+  - **Tela de conquistas no hub:** o runtime grava um retrato do jogo em
+    `cheevos/<nome do arquivo>.json` (título, imagem, cada conquista com pontos, emblema,
+    data e raridade) ao carregar o jogo e a cada conquista; o hub só lê esses arquivos
+    (`GET /api/achievements`) e liga cada um ao jogo da biblioteca pelo nome do arquivo.
+    Assim o hub não precisa do hash nem de chave da Web API, e a tela funciona offline.
+    Só aparecem jogos abertos no Arkan com a conta conectada. As "conquistas" de aviso que
+    o servidor manda (ids a partir de 101000001, ex.: "Unknown Emulator") não entram no
+    retrato nem viram aviso de desbloqueio; a de versão não suportada vira um aviso em
+    português.
   - **Hash:** calculado pela rhash numa thread à parte, lendo o arquivo já extraído do zip.
     Discos .cue/.bin/.iso funcionam com o leitor de CD da rcheevos; .chd, .cso e .pbp ainda
     não (mostra um aviso em vez de mandar um hash errado).

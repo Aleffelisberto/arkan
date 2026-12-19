@@ -12,7 +12,7 @@ mod video;
 use anyhow::{Context, Result};
 use arkan_libretro::{Core, Dirs};
 use arkan_library::game_settings::{next_resolution, normalize_resolution, resolution_steps};
-use arkan_library::{Console, Filter2d};
+use arkan_library::{Console, Filter2d, PostFx};
 use menu::{Action, Item};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -196,6 +196,9 @@ fn main() -> Result<()> {
             _ => "1x (Native)",
         };
         options.push(("pcsx2_upscale_multiplier".into(), res.into()));
+        for (k, v) in ps2_quality(video.ps2_enhanced) {
+            options.push((k.into(), v.into()));
+        }
         if game.widescreen == Some(true) {
             options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
         }
@@ -272,6 +275,9 @@ const EXIT_RESTART: i32 = 75;
 
 /// Roda o `arkan-run` de novo com os mesmos argumentos e `--resume`. No Unix, troca o
 /// processo (mesmo PID: o hub continua vendo o jogo aberto).
+/// Quantos frames esperar o core expor a memória antes de desistir das conquistas.
+const CHEEVOS_WAIT_FRAMES: u64 = 300;
+
 fn restart_with_resume() {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("arkan-run"));
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| a != "--resume").collect();
@@ -421,6 +427,9 @@ struct App {
     toasts: std::collections::VecDeque<(String, Duration)>,
     /// RetroAchievements (modo casual), se o usuário entrou na conta pelo hub.
     cheevos: Option<arkan_cheevos::Session>,
+    /// Jogo à espera da memória do core para ligar as conquistas (o Mupen64Plus-Next
+    /// só aloca a RAM do N64 no primeiro frame).
+    cheevos_rom: Option<PathBuf>,
     /// A camada de interface precisa ser redesenhada.
     dirty: bool,
     /// Frames rodados desde que o jogo abriu.
@@ -502,6 +511,7 @@ impl App {
             pending_resume: false,
             toasts: Default::default(),
             cheevos: None,
+            cheevos_rom: None,
         }
     }
 
@@ -571,9 +581,18 @@ impl App {
     }
 
     fn start_cheevos(&mut self, rom: &Path) {
+        self.cheevos_rom = None;
         let Some(account) = arkan_cheevos::Account::load(&self.data) else { return };
         let info = self.core.info();
         let Some(console) = arkan_cheevos::Console::detect(rom, &info.name) else { return };
+        // sem a RAM principal ainda: tenta de novo nos próximos frames
+        if self.core.memory_region(arkan_cheevos::MEMORY_SYSTEM_RAM).is_none()
+            && self.core.memory_maps().is_empty()
+            && self.frames < CHEEVOS_WAIT_FRAMES
+        {
+            self.cheevos_rom = Some(rom.to_path_buf());
+            return;
+        }
         // a rcheevos monta o espaço de endereços do console a partir disto
         let ids = [arkan_cheevos::MEMORY_SAVE_RAM, arkan_cheevos::MEMORY_SYSTEM_RAM, arkan_cheevos::MEMORY_VIDEO_RAM];
         let memory = arkan_cheevos::Memory {
@@ -617,7 +636,16 @@ impl App {
             c.idle();
         }
         use arkan_cheevos::Event;
-        for e in c.pump() {
+        let events = c.pump();
+        // retrato para a tela de conquistas do hub: ao carregar e a cada conquista
+        if events.iter().any(|e| matches!(e, Event::GameLoaded { .. } | Event::Unlocked { .. } | Event::Completed { .. })) {
+            if let Some(p) = c.progress() {
+                if let Err(e) = p.save(&self.data, &self.stem) {
+                    eprintln!("falha ao gravar o progresso das conquistas: {e}");
+                }
+            }
+        }
+        for e in events {
             eprintln!("RetroAchievements: {e:?}");
             match e {
                 Event::GameLoaded { unlocked, total, .. } => {
@@ -657,6 +685,18 @@ impl App {
         }
     }
 
+    /// Pós-processamento: só nos consoles 3D.
+    fn post(&self) -> Option<video::Post> {
+        if !self.is_3d {
+            return None;
+        }
+        match self.video.postfx {
+            PostFx::Off => None,
+            PostFx::Aa => Some(video::Post { fxaa: true, vibrance: 0.0 }),
+            PostFx::AaColor => Some(video::Post { fxaa: true, vibrance: 0.25 }),
+        }
+    }
+
     /// Grava scanlines e tela cheia para a próxima vez (e para a tela de ajustes do hub).
     fn save_video(&mut self) {
         self.video.scanlines = self.scanlines;
@@ -687,6 +727,13 @@ impl App {
                 value: (if self.video.sharp_3d { "nítida (bicúbico)" } else { "pixel cru" }).into(),
                 enabled: true,
             });
+        }
+        if self.is_3d {
+            items.push(Item { action: Action::PostFx, label: "Realce", value: self.video.postfx.label().into(), enabled: true });
+        }
+        if self.console == Some(Console::Ps2) {
+            let v = if self.video.ps2_enhanced { "nítidas (16×)" } else { "originais" };
+            items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true });
         }
         if let Some(f) = self.console.and_then(|c| self.video.filter(c)) {
             items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true });
@@ -796,6 +843,22 @@ impl App {
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
+            }
+            Action::PostFx => {
+                self.video.postfx = self.video.postfx.next();
+                self.save_video();
+                self.dirty = true;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            Action::Ps2Quality => {
+                self.video.ps2_enhanced = !self.video.ps2_enhanced;
+                for (k, v) in ps2_quality(self.video.ps2_enhanced) {
+                    self.core.set_option(k, v);
+                }
+                self.save_video();
+                self.dirty = true;
             }
             Action::GbaColor => {
                 self.video.gba_color = !self.video.gba_color;
@@ -927,9 +990,9 @@ impl App {
 
     fn draw(&mut self) {
         let t0 = Instant::now();
-        let (scanlines, filter) = (self.scanlines, self.filter());
+        let (scanlines, filter, post) = (self.scanlines, self.filter(), self.post());
         if let Some(r) = self.renderer.as_mut() {
-            if let Err(e) = r.render(scanlines, filter) {
+            if let Err(e) = r.render(scanlines, filter, post) {
                 eprintln!("erro ao desenhar: {e:#}");
             }
         }
@@ -988,6 +1051,8 @@ impl App {
         self.core.run_frame(self.input.state());
         if let Some(c) = self.cheevos.as_mut() {
             c.frame();
+        } else if let Some(rom) = self.cheevos_rom.take() {
+            self.start_cheevos(&rom);
         }
         if self.core.take_timing_changed() {
             // ex.: jogo PAL (50 fps) depois da BIOS a 59,94: refaz o relógio e o áudio
@@ -1173,6 +1238,17 @@ fn resolution_label(c: Console, r: u32) -> &'static str {
 }
 
 /// Console de um core, pelo nome do arquivo ou o que o core informa.
+/// Opções do PS2 que o ajuste "texturas nítidas" troca: filtro anisotrópico 16× (chão e
+/// paredes vistos de lado ficam nítidos) e blending de precisão alta (luz, fumaça e
+/// transparências mais fiéis). Na cena das orbs do God of War em 2×: 105 → ~95 fps.
+fn ps2_quality(on: bool) -> [(&'static str, &'static str); 2] {
+    if on {
+        [("pcsx2_anisotropic_filtering", "16x"), ("pcsx2_blending_accuracy", "High")]
+    } else {
+        [("pcsx2_anisotropic_filtering", "disabled"), ("pcsx2_blending_accuracy", "Basic")]
+    }
+}
+
 /// Valor de `mgba_color_correction`: "GBA" imita a tela do aparelho.
 fn gba_color(on: bool) -> &'static str {
     if on { "GBA" } else { "OFF" }

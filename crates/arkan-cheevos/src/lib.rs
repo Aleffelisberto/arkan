@@ -334,6 +334,99 @@ struct Inner {
     logged_in: bool,
 }
 
+// ---------------------------------------------------------------------------
+// Progresso por jogo (lido pelo hub)
+// ---------------------------------------------------------------------------
+
+/// Retrato das conquistas de um jogo, gravado pelo runtime em
+/// `<dados>/cheevos/<nome do arquivo>.json` ao abrir o jogo e a cada conquista.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct GameProgress {
+    pub game_id: u32,
+    pub title: String,
+    pub image: String,
+    pub achievements: Vec<AchievementInfo>,
+    /// Pontos da conta (casual) no momento do retrato.
+    #[serde(default)]
+    pub score: u32,
+    /// Segundos desde 1970 em que o retrato foi feito.
+    #[serde(default)]
+    pub updated: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct AchievementInfo {
+    pub id: u32,
+    pub title: String,
+    pub description: String,
+    pub points: u32,
+    pub badge: String,
+    pub badge_locked: String,
+    /// Segundos desde 1970; 0 se ainda está bloqueada.
+    pub unlocked: i64,
+    /// Ex.: "3/10", quando a conquista mede progresso.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub progress: String,
+    /// Porcentagem de jogadores que a têm (0 se o servidor não informou).
+    #[serde(default)]
+    pub rarity: f32,
+}
+
+impl GameProgress {
+    pub fn dir(data: &Path) -> PathBuf {
+        data.join("cheevos")
+    }
+
+    pub fn unlocked(&self) -> usize {
+        self.achievements.iter().filter(|a| a.unlocked > 0).count()
+    }
+
+    pub fn points_unlocked(&self) -> u32 {
+        self.achievements.iter().filter(|a| a.unlocked > 0).map(|a| a.points).sum()
+    }
+
+    pub fn points_total(&self) -> u32 {
+        self.achievements.iter().map(|a| a.points).sum()
+    }
+
+    /// Grava de forma atômica (temporário + rename).
+    pub fn save(&self, data: &Path, stem: &str) -> std::io::Result<()> {
+        let dir = Self::dir(data);
+        std::fs::create_dir_all(&dir)?;
+        let p = dir.join(format!("{stem}.json"));
+        let tmp = dir.join(format!("{stem}.json.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("serializa"))?;
+        std::fs::rename(&tmp, &p)
+    }
+
+    pub fn load(data: &Path, stem: &str) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::dir(data).join(format!("{stem}.json"))).ok()?).ok()
+    }
+
+    /// Todos os retratos gravados, com o nome do arquivo do jogo.
+    pub fn load_all(data: &Path) -> Vec<(String, Self)> {
+        let Ok(rd) = std::fs::read_dir(Self::dir(data)) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension()? != "json" {
+                    return None;
+                }
+                let stem = p.file_stem()?.to_string_lossy().into_owned();
+                let g = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+                Some((stem, g))
+            })
+            .collect()
+    }
+}
+
+/// `RC_CLIENT_ACHIEVEMENT_WARNING_ID` (rc_client.c): daqui para cima são avisos, não conquistas.
+const ACHIEVEMENT_WARNING_ID: u32 = 101_000_001;
+
+fn media(url: &str, fallback: impl FnOnce() -> String) -> String {
+    if url.is_empty() { fallback() } else { url.to_string() }
+}
+
 pub struct Session {
     client: *mut ffi::rc_client_t,
     inner: Box<Inner>,
@@ -423,6 +516,12 @@ fn network_worker(user_agent: String, jobs: mpsc::Receiver<Job>, replies: mpsc::
 unsafe extern "C" fn on_event(event: *const ffi::rc_client_event_t, client: *mut ffi::rc_client_t) {
     let e = &*event;
     match e.type_ {
+        ffi::RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED if !e.achievement.is_null() && (*e.achievement).id >= ACHIEVEMENT_WARNING_ID => {
+            // avisos do servidor disparam como conquista: só o de versão interessa ao jogador
+            if cstr((*e.achievement).title).contains("Unsupported Game Version") {
+                push(client, Event::Error("RetroAchievements: esta versão do jogo não é a que as conquistas suportam".into()));
+            }
+        }
         ffi::RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED if !e.achievement.is_null() => {
             let a = &*e.achievement;
             push(client, Event::Unlocked { title: cstr(a.title), description: cstr(a.description), points: a.points });
@@ -582,6 +681,68 @@ impl Session {
         unsafe { ffi::rc_client_idle(self.client) }
     }
 
+    /// Retrato das conquistas do jogo carregado (`None` antes de carregar ou sem conquistas).
+    pub fn progress(&self) -> Option<GameProgress> {
+        unsafe {
+            let g = ffi::rc_client_get_game_info(self.client);
+            if g.is_null() || (*g).id == 0 {
+                return None;
+            }
+            let g = &*g;
+            let badge = cstr(g.badge_name);
+            let mut out = GameProgress {
+                game_id: g.id,
+                title: cstr(g.title),
+                image: media(&cstr(g.badge_url), || {
+                    if badge.is_empty() { String::new() } else { format!("https://media.retroachievements.org/Images/{badge}.png") }
+                }),
+                ..Default::default()
+            };
+            let user = ffi::rc_client_get_user_info(self.client);
+            if !user.is_null() {
+                out.score = (*user).score_softcore.max((*user).score);
+            }
+            let list = ffi::rc_client_create_achievement_list(
+                self.client,
+                ffi::RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE,
+                ffi::RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE,
+            );
+            if list.is_null() {
+                return None;
+            }
+            let l = &*list;
+            for b in 0..l.num_buckets as usize {
+                let bucket = &*l.buckets.add(b);
+                for i in 0..bucket.num_achievements as usize {
+                    let a = &**bucket.achievements.add(i);
+                    // avisos do servidor (ex.: "Unknown Emulator") vêm como conquistas falsas
+                    if a.id >= ACHIEVEMENT_WARNING_ID {
+                        continue;
+                    }
+                    let name = CStr::from_ptr(a.badge_name.as_ptr()).to_string_lossy().into_owned();
+                    out.achievements.push(AchievementInfo {
+                        id: a.id,
+                        title: cstr(a.title),
+                        description: cstr(a.description),
+                        points: a.points,
+                        badge: media(&cstr(a.badge_url), || format!("https://media.retroachievements.org/Badge/{name}.png")),
+                        badge_locked: media(&cstr(a.badge_locked_url), || {
+                            format!("https://media.retroachievements.org/Badge/{name}_lock.png")
+                        }),
+                        unlocked: if a.unlocked != 0 { a.unlock_time.max(1) } else { 0 },
+                        progress: CStr::from_ptr(a.measured_progress.as_ptr()).to_string_lossy().into_owned(),
+                        rarity: a.rarity,
+                    });
+                }
+            }
+            ffi::rc_client_destroy_achievement_list(list);
+            // ordem estável: desbloqueadas mais recentes primeiro, depois as que faltam por id
+            out.achievements.sort_by(|x, y| (y.unlocked > 0).cmp(&(x.unlocked > 0)).then(y.unlocked.cmp(&x.unlocked)).then(x.id.cmp(&y.id)));
+            out.updated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            (!out.achievements.is_empty()).then_some(out)
+        }
+    }
+
     pub fn user_agent(&self) -> &str {
         &self.inner.user_agent
     }
@@ -598,6 +759,20 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_progress_roundtrip_and_totals() {
+        let dir = std::env::temp_dir().join(format!("arkan-cheevos-{}", std::process::id()));
+        let a = |id, points, unlocked| AchievementInfo { id, points, unlocked, title: format!("a{id}"), ..Default::default() };
+        let p = GameProgress { game_id: 7, title: "Jogo".into(), achievements: vec![a(1, 5, 100), a(2, 10, 0), a(3, 25, 200)], ..Default::default() };
+        p.save(&dir, "Jogo (USA)").unwrap();
+        assert_eq!(GameProgress::load(&dir, "Jogo (USA)"), Some(p.clone()));
+        assert_eq!((p.unlocked(), p.points_unlocked(), p.points_total()), (2, 30, 40));
+        let all = GameProgress::load_all(&dir);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, "Jogo (USA)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn user_agent_format() {

@@ -2,7 +2,7 @@
   // Tela de controles: cada botão do console com a tecla e o botão do controle que o
   // acionam. Escolher uma célula e apertar a tecla/botão troca; se ela já era de outro
   // botão, os dois trocam de lugar (nada fica sem tecla).
-  import type { Controls } from './api'
+  import { hubPad, type Controls } from './api'
   import { snd } from './sound'
 
   let {
@@ -99,8 +99,20 @@
       if (!wait || wait.dev !== 'gamepad') return
       const pads = [...(navigator.getGamepads?.() ?? [])].filter(Boolean) as Gamepad[]
       const pressed = pads.flatMap((p) => p.buttons.map((b, i) => (b.pressed ? i : -1)).filter((i) => i >= 0))
-      if (!released) released = pressed.length === 0
-      else if (pressed.length) {
+      // o controle lido pelo hub já vem com os nomes do jogo: tem prioridade sobre a numeração do Chrome
+      const named = hubPad.pressed
+      if (!released) released = pressed.length === 0 && named.length === 0
+      else if (named.length) {
+        if (named.includes('Mode')) {
+          snd('back')
+          return stop()
+        }
+        const n = named.find((x) => PAD.includes(x))
+        if (n) {
+          assign('gamepad', wait.btn, n)
+          return stop()
+        }
+      } else if (pressed.length) {
         const i = pressed[0]
         if (i === 16) {
           // botão central: reservado para o menu; cancela

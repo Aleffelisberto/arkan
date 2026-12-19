@@ -142,6 +142,7 @@ dependencies = [
  "arkan-cheevos",
  "arkan-library",
  "dirs",
+ "gilrs",
  "pico-args",
  "serde",
  "serde_json",

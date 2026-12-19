@@ -30,7 +30,7 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
 | `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
 | `crates/arkan-hub` | Servidor local que serve a interface no navegador e abre o `arkan-run`. Ponte até o app Tauri |
-| `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos: login por token, conquistas durante o jogo |
+| `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos: login por token, conquistas durante o jogo e o retrato que a tela "Conquistas" do hub mostra |
 | `apps/hub` | Interface do hub (Svelte 5 + Vite), a mesma que vai para o Tauri |
 
 ## Rodando o hub (versão no navegador)
@@ -75,6 +75,11 @@ O que o hub faz além de abrir jogos:
   ou por jogo, em Ajustes › Vídeo, na capa do jogo ou no menu do jogo.
 - **Imagem nítida nos consoles 3D** (PS1, N64, PS2): bicúbico com realce de borda em vez de
   repetir pixels, em Ajustes › Vídeo ou no menu do jogo.
+- **Realce nos consoles 3D**: FXAA (tira o serrilhado e a trama do dithering) e cores mais
+  vivas, feitos pelo Arkan na resolução do jogo. No PS2, também texturas nítidas (filtro
+  anisotrópico 16×) e blending de precisão alta.
+- **Qualquer controle que o jogo lê também navega no hub**: o hub lê os controles por conta
+  própria, porque o Chrome do Mac não mostra todos (ex.: GameSir Nova Lite no modo Android).
 - **Filtros do SNES e do GBA**: suave (pixels nítidos e todos do mesmo tamanho, o padrão),
   TV de tubo no SNES, tela LCD no GBA, ou o pixel cru. No GBA, as cores podem imitar a tela
   do aparelho (ligado por padrão).

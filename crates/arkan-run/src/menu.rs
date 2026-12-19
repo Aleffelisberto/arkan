@@ -16,6 +16,10 @@ pub enum Action {
     Filter,
     /// GBA: cores da tela do aparelho ou cruas
     GbaColor,
+    /// consoles 3D: FXAA e realce de cor
+    PostFx,
+    /// PS2: filtro anisotrópico e blending de precisão alta
+    Ps2Quality,
     /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
     Resolution,
     /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)

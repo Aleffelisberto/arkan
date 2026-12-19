@@ -43,7 +43,7 @@ pub struct rc_api_server_response_t {
     pub http_status_code: c_int,
 }
 
-/// Prefixo de `rc_client_achievement_t`.
+/// `rc_client_achievement_t` (rcheevos 12): só lido por ponteiro.
 #[repr(C)]
 pub struct rc_client_achievement_t {
     pub title: *const c_char,
@@ -53,14 +53,58 @@ pub struct rc_client_achievement_t {
     pub measured_percent: f32,
     pub id: u32,
     pub points: u32,
+    pub unlock_time: libc_time_t,
+    pub state: u8,
+    pub category: u8,
+    pub bucket: u8,
+    pub unlocked: u8,
+    pub rarity: f32,
+    pub rarity_hardcore: f32,
+    pub type_: u8,
+    pub badge_url: *const c_char,
+    pub badge_locked_url: *const c_char,
 }
 
-/// Prefixo de `rc_client_game_t`.
+/// `time_t` é 64 bits no Linux e no macOS de 64 bits.
+pub type libc_time_t = i64;
+
+#[repr(C)]
+pub struct rc_client_achievement_bucket_t {
+    pub achievements: *const *const rc_client_achievement_t,
+    pub num_achievements: u32,
+    pub label: *const c_char,
+    pub subset_id: u32,
+    pub bucket_type: u8,
+}
+
+#[repr(C)]
+pub struct rc_client_achievement_list_t {
+    pub buckets: *const rc_client_achievement_bucket_t,
+    pub num_buckets: u32,
+}
+
+pub const RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE: c_int = 1;
+pub const RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE: c_int = 0;
+
+/// `rc_client_game_t` (rcheevos 12).
 #[repr(C)]
 pub struct rc_client_game_t {
     pub id: u32,
     pub console_id: u32,
     pub title: *const c_char,
+    pub hash: *const c_char,
+    pub badge_name: *const c_char,
+    pub badge_url: *const c_char,
+}
+
+/// Prefixo de `rc_client_user_t`.
+#[repr(C)]
+pub struct rc_client_user_t {
+    pub display_name: *const c_char,
+    pub username: *const c_char,
+    pub token: *const c_char,
+    pub score: u32,
+    pub score_softcore: u32,
 }
 
 #[repr(C)]
@@ -186,6 +230,9 @@ extern "C" {
     ) -> *mut rc_client_async_handle_t;
     pub fn rc_client_get_game_info(client: *const rc_client_t) -> *const rc_client_game_t;
     pub fn rc_client_get_user_game_summary(client: *const rc_client_t, summary: *mut rc_client_user_game_summary_t);
+    pub fn rc_client_create_achievement_list(client: *mut rc_client_t, category: c_int, grouping: c_int) -> *mut rc_client_achievement_list_t;
+    pub fn rc_client_destroy_achievement_list(list: *mut rc_client_achievement_list_t);
+    pub fn rc_client_get_user_info(client: *const rc_client_t) -> *const rc_client_user_t;
     pub fn rc_client_do_frame(client: *mut rc_client_t);
     pub fn rc_client_idle(client: *mut rc_client_t);
 }

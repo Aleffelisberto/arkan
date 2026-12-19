@@ -22,6 +22,44 @@ export interface Game {
   /** ajustes só deste jogo; null segue o geral */
   /** `resolution`: múltiplo da nativa (passos em State.resolution_steps); widescreen só no PS2 */
   settings: { resolution: number | null; widescreen: boolean | null }
+  /** conquistas do RetroAchievements já vistas neste jogo (null se nunca carregou) */
+  cheevos: { unlocked: number; total: number } | null
+}
+
+export interface Achievement {
+  id: number
+  title: string
+  description: string
+  points: number
+  badge: string
+  badge_locked: string
+  /** segundos desde 1970; 0 = bloqueada */
+  unlocked: number
+  progress?: string
+  rarity: number
+}
+
+export interface CheevoGame {
+  stem: string
+  /** id do jogo na biblioteca, se ainda estiver lá */
+  game: string | null
+  console: Console | null
+  thumb: string | null
+  system: string | null
+  title: string
+  image: string
+  game_id: number
+  unlocked: number
+  total: number
+  points: number
+  points_total: number
+  updated: number
+  achievements: Achievement[]
+}
+
+export interface Achievements {
+  user: { username: string; score: number } | null
+  games: CheevoGame[]
 }
 
 export type Controls = { keyboard: Record<string, string>; gamepad: Record<string, string> }
@@ -78,7 +116,13 @@ export interface Video {
   gba_filter: Filter2d
   /** GBA: cores da tela do aparelho (mGBA) */
   gba_color: boolean
+  /** consoles 3D: pós-processamento do Arkan (FXAA; com realce de cor em aacolor) */
+  postfx: PostFx
+  /** PS2: filtro anisotrópico 16× e blending de precisão alta */
+  ps2_enhanced: boolean
 }
+
+export type PostFx = 'off' | 'aa' | 'aacolor'
 
 export type Filter2d = 'pixel' | 'smooth' | 'crt' | 'lcd'
 
@@ -134,8 +178,33 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   return j as T
 }
 
+/** Controle lido pelo próprio hub (mesmos nomes de botão do controls.json; stick com y para cima). */
+export interface HubPad {
+  name: string | null
+  pressed: string[]
+  stick: [number, number]
+}
+
+/** Último estado do controle lido pelo hub, atualizado por `watchHubPad`. */
+export let hubPad: HubPad = { name: null, pressed: [], stick: [0, 0] }
+
+/** Pergunta ao hub pelo controle várias vezes por segundo (menos quando a janela está sem foco). */
+export function watchHubPad() {
+  const tick = async () => {
+    try {
+      const r = await fetch('/api/pad', { cache: 'no-store' })
+      if (r.ok) hubPad = await r.json()
+    } catch {
+      hubPad = { name: null, pressed: [], stick: [0, 0] }
+    }
+    setTimeout(tick, document.hasFocus() ? 30 : 400)
+  }
+  tick()
+}
+
 export const api = {
   state: () => call<State>('/api/state'),
+  achievements: () => call<Achievements>('/api/achievements'),
   suggest: () => call<Suggestion[]>('/api/suggest'),
   addFolder: (path: string) => call<{ found: number; new: string[]; state: State }>('/api/folders', { path }),
   removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),

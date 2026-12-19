@@ -10,6 +10,7 @@
 //! servida por ele conhece (vai embutido no index.html).
 
 mod covers;
+mod pad;
 mod sync;
 
 use anyhow::{bail, Context, Result};
@@ -138,6 +139,40 @@ impl Hub {
         Path::new(&f).file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
+    /// Tela de conquistas: os retratos gravados pelo runtime, ligados aos jogos da biblioteca.
+    fn achievements_json(&self) -> serde_json::Value {
+        let account = arkan_cheevos::Account::load(&self.data);
+        let mut all = arkan_cheevos::GameProgress::load_all(&self.data);
+        all.sort_by_key(|(_, p)| std::cmp::Reverse(p.updated));
+        let score = all.first().map(|(_, p)| p.score).unwrap_or(0).max(account.as_ref().map(|a| a.score).unwrap_or(0));
+        let games: Vec<_> = all
+            .into_iter()
+            .map(|(stem, p)| {
+                let g = self.games.iter().find(|g| Self::save_stem(g) == stem);
+                serde_json::json!({
+                    "stem": stem,
+                    "game": g.map(|g| g.id.clone()),
+                    "console": g.map(|g| g.console),
+                    "thumb": g.map(|g| arkan_library::thumbnail_name(&g.name)),
+                    "system": g.map(|g| g.console.thumbnails_system()),
+                    "title": p.title,
+                    "image": p.image,
+                    "game_id": p.game_id,
+                    "unlocked": p.unlocked(),
+                    "total": p.achievements.len(),
+                    "points": p.points_unlocked(),
+                    "points_total": p.points_total(),
+                    "updated": p.updated,
+                    "achievements": p.achievements,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "user": account.map(|a| serde_json::json!({"username": a.username, "score": score})),
+            "games": games,
+        })
+    }
+
     fn state_json(&self) -> serde_json::Value {
         let saves = self.data.join("saves");
         let games: Vec<_> = self
@@ -166,6 +201,8 @@ impl Hub {
                     "has_resume": saves.join(format!("{stem}.auto.state")).exists(),
                     // ajustes só deste jogo; null segue o geral
                     "settings": {"resolution": gs.resolution, "widescreen": gs.widescreen},
+                    "cheevos": arkan_cheevos::GameProgress::load(&self.data, &stem)
+                        .map(|p| serde_json::json!({"unlocked": p.unlocked(), "total": p.achievements.len()})),
                 })
             })
             .collect();
@@ -749,6 +786,7 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
     let state = |hub: &Arc<Mutex<Hub>>| json(lock(hub).state_json(), 200);
     let resp = match (req.method().clone(), path.as_str()) {
         (Method::Get, "/api/state") => state(hub),
+        (Method::Get, "/api/pad") => json(pad::snapshot(), 200),
         (Method::Get, "/api/suggest") => {
             let added = lock(hub).config.folders.clone();
             json(suggestions(&added), 200)
@@ -831,6 +869,12 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             if let Some(x) = b["gba_color"].as_bool() {
                 v.gba_color = x;
             }
+            if let Some(p) = b.get("postfx").and_then(|x| serde_json::from_value::<arkan_library::PostFx>(x.clone()).ok()) {
+                v.postfx = p;
+            }
+            if let Some(x) = b["ps2_enhanced"].as_bool() {
+                v.ps2_enhanced = x;
+            }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
                 Err(e) => err(format!("não foi possível gravar os ajustes: {e}")),
@@ -905,6 +949,7 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             sync_now(hub);
             state(hub)
         }
+        (Method::Get, "/api/achievements") => json(lock(hub).achievements_json(), 200),
         (Method::Post, "/api/ra/login") => {
             let b = body_json(&mut req);
             let user = b["username"].as_str().unwrap_or("").trim().to_string();
@@ -1035,6 +1080,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&data)?;
 
     let hub = Arc::new(Mutex::new(Hub::load(data.clone())));
+    pad::spawn();
     std::thread::spawn({
         let hub = hub.clone();
         move || {

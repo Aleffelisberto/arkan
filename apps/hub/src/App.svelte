@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, ago, playtime, type Console, type Filter2d, type Game, type State, type Suggestion, type Video } from './lib/api'
+  import { api, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video } from './lib/api'
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
   import { snd, sfxOn, setSfx, audioCtx } from './lib/sound'
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
 
-  type Scr = 'home' | 'lib' | 'add' | 'set'
+  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
@@ -49,6 +49,33 @@
   let raBusy = $state(false)
   let syncInput = $state('')
   let syncBusy = $state(false)
+
+  // tela "conquistas"
+  let ach = $state.raw<Achievements | null>(null)
+  let achSel = $state<string | null>(null)
+  const achGame = $derived<CheevoGame | null>(ach?.games.find((g) => g.stem === achSel) ?? ach?.games[0] ?? null)
+  const achTotals = $derived(
+    (ach?.games ?? []).reduce((t, g) => ({ unlocked: t.unlocked + g.unlocked, total: t.total + g.total }), { unlocked: 0, total: 0 }),
+  )
+
+  async function loadAch() {
+    try {
+      ach = await api.achievements()
+    } catch (err) {
+      say((err as Error).message, true)
+    }
+  }
+
+  /** Abre a tela de conquistas; com `game`, já no jogo da biblioteca. */
+  async function openAch(game?: Game) {
+    achSel = null
+    push('ach')
+    await loadAch()
+    if (game) achSel = ach?.games.find((g) => g.game === game.id)?.stem ?? null
+    setTimeout(refocus, 30)
+  }
+
+  const fmtDay = (t: number) => new Date(t * 1000).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' })
 
   // tela "adicionar jogos"
   let sugg = $state<Suggestion[] | null>(null)
@@ -104,6 +131,7 @@
       const g = s.games.find((x) => x.id === wasPlaying!.id)
       if (!s.error || s.error_seq === errSeq) say(`${wasPlaying.title} · progresso salvo${g ? ` · ${fmtPlay(g.seconds)} no total` : ''}`)
       confirmStop = false
+      if (stack.includes('ach')) loadAch()
       refocus()
     }
     // na primeira leitura só anota: um erro antigo não reaparece ao recarregar a página
@@ -168,6 +196,7 @@
     const el =
       (top === 'home' && !st?.playing ? r.querySelector<HTMLElement>(`[data-tile="${cur}"]`) : null) ??
       (top === 'set' ? r.querySelector<HTMLElement>('[data-cat].on') : null) ??
+      (top === 'ach' ? r.querySelector<HTMLElement>('[data-ag].on') : null) ??
       r.querySelector<HTMLElement>('[data-f]')
     el?.focus({ preventScroll: true })
   }
@@ -327,6 +356,11 @@
     const steps = resSteps(c)
     return steps.find((s) => s > resGeneral(c)) ?? 1
   }
+  // pós-processamento dos consoles 3D, na ordem do menu do jogo
+  const POSTFX: PostFx[] = ['aacolor', 'aa', 'off']
+  const POSTFX_LABEL: Record<PostFx, string> = { off: 'desligado', aa: 'sem serrilhado', aacolor: 'sem serrilhado + cores vivas' }
+  const nextPostfx = (p: PostFx | undefined) => POSTFX[(POSTFX.indexOf(p ?? 'aacolor') + 1) % POSTFX.length]
+
   // filtros dos consoles 2D, na ordem do menu do jogo
   const SNES_FILTERS: Filter2d[] = ['smooth', 'crt', 'pixel']
   const GBA_FILTERS: Filter2d[] = ['smooth', 'lcd', 'pixel']
@@ -481,6 +515,8 @@
       best = r0.querySelector<HTMLElement>(`[data-tile="${idx}"]`) ?? best
     if (best.dataset.cat != null && a.dataset.cat == null)
       best = r0.querySelector<HTMLElement>('[data-cat].on') ?? best
+    if (best.dataset.ag != null && a.dataset.ag == null)
+      best = r0.querySelector<HTMLElement>('[data-ag].on') ?? best
     best.focus({ preventScroll: true })
     if (best.dataset.tile == null) best.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }
@@ -531,6 +567,20 @@
     const step = (t: number) => {
       const pads = navigator.getGamepads?.() ?? []
       const down = new Set<string>()
+      // controle lido pelo hub (o Chrome do Mac não mostra todos)
+      const hp = new Set(hubPad.pressed)
+      const [hx, hy] = hubPad.stick
+      if (hp.has('DPadLeft') || hx < -0.5) down.add('l')
+      if (hp.has('DPadRight') || hx > 0.5) down.add('r')
+      if (hp.has('DPadUp') || hy > 0.5) down.add('u')
+      if (hp.has('DPadDown') || hy < -0.5) down.add('d')
+      if (hp.has('South')) down.add('a')
+      if (hp.has('East')) down.add('b')
+      if (hp.has('West')) down.add('x')
+      if (hp.has('North')) down.add('y')
+      if (hp.has('LeftTrigger')) down.add('lb')
+      if (hp.has('RightTrigger')) down.add('rb')
+      if (hp.has('Start')) down.add('start')
       for (const p of pads) {
         if (!p) continue
         const b = (i: number) => !!p.buttons[i]?.pressed
@@ -610,10 +660,11 @@
       if (h === 'ajustes' || CATS.includes(h as Cat)) {
         stack = ['home', 'set']
         if (h !== 'ajustes') cat = h as Cat
-      }
+      } else if (h === 'conquistas') openAch()
       refocus()
       poll()
     })
+    watchHubPad()
     padLoop()
     return () => {
       removeEventListener('resize', fit)
@@ -681,6 +732,7 @@
         <div class="logo"><i></i>ARKAN</div>
         <div class="sys">
           <button class="ib" data-f aria-label="Biblioteca" onclick={() => push('lib')}><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg><span class="tip">Biblioteca</span></button>
+          <button class="ib" data-f aria-label="Conquistas" onclick={() => openAch()}><svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z" /><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3" /></svg><span class="tip">Conquistas</span></button>
           <button class="ib" data-f aria-label="Adicionar jogos" onclick={() => push('add')}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg><span class="tip">Adicionar jogos</span></button>
           <button class="ib" data-f aria-label="Procurar de novo" onclick={rescan}><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg><span class="tip">Procurar de novo</span></button>
           <button class="ib" data-f aria-label="Ajustes" onclick={() => push('set')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span class="tip">Ajustes</span></button>
@@ -756,6 +808,12 @@
                 <div class="chk"><span>Save do jogo</span><span class:ok={selGame.has_save}>{selGame.has_save ? 'salvo' : '—'}</span></div>
               {/if}
               <div class="chk"><span>Save state</span><span class:ok={selGame.has_state}>{selGame.has_state ? 'slot 1' : '—'}</span></div>
+              {#if selGame.cheevos}
+                <button class="chk set" data-f onclick={() => openAch(selGame!)}>
+                  <span>Conquistas</span>
+                  <span class:ok={selGame.cheevos.unlocked > 0}>{selGame.cheevos.unlocked} de {selGame.cheevos.total}</span>
+                </button>
+              {/if}
               {#if resSteps(selGame.console).length}
                 <button class="chk set" data-f onclick={() => cycleRes(selGame!)}>
                   <span>Resolução</span>
@@ -814,6 +872,74 @@
         {/each}
         {/if}
       </div>
+      {@render hintbar()}
+    </section>
+
+    <!-- ======================================================= CONQUISTAS -->
+    <section class="scr" class:on={top === 'ach'} class:under={top === 'set' && stack.includes('ach')} id="s-ach">
+      <div class="shade" style="background:radial-gradient(ellipse at 70% 0%,#221d12,#000 70%)"></div>
+      <div class="lhead">
+        <h1>Conquistas</h1>
+        {#if ach?.user}
+          <span class="tag o">{ach.user.username}</span>
+          <span class="tag gold">{ach.user.score.toLocaleString('pt-BR')} pts</span>
+          {#if achTotals.total}<span class="tag o">{achTotals.unlocked} de {achTotals.total} conquistas</span>{/if}
+        {/if}
+      </div>
+      {#if stack.includes('ach')}
+        {#if ach === null}
+          <div class="aempty"><p>carregando…</p></div>
+        {:else if !ach.user}
+          <div class="aempty">
+            <h2>Conecte sua conta do RetroAchievements</h2>
+            <p>Com a conta conectada, o Arkan acompanha as conquistas enquanto você joga e mostra o progresso aqui.</p>
+            <div class="btns"><button class="btn p" data-f onclick={() => { cat = 'RetroAchievements'; push('set') }}>Abrir os ajustes</button></div>
+          </div>
+        {:else if !ach.games.length}
+          <div class="aempty">
+            <h2>Nenhuma conquista por enquanto</h2>
+            <p>Abra um jogo que tenha conquistas no RetroAchievements: o progresso aparece aqui assim que o jogo carregar.</p>
+          </div>
+        {:else}
+          <div class="agames">
+            {#each ach.games as g (g.stem)}
+              <button class="ag" class:on={achGame?.stem === g.stem} data-f data-ag onfocus={() => (achSel = g.stem)} onclick={() => (achSel = g.stem)}>
+                {#if g.image}<img src={g.image} alt="" />{:else}<span class="ph"></span>{/if}
+                <span class="t">
+                  <b>{g.title}</b>
+                  <small>{g.console ?? 'fora da biblioteca'} · {g.unlocked} de {g.total}</small>
+                  <span class="bar"><i style="width:{g.total ? (g.unlocked / g.total) * 100 : 0}%"></i></span>
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if achGame}
+            <div class="alist">
+              <div class="ahead">
+                <h2>{achGame.title}</h2>
+                <span>{achGame.unlocked} de {achGame.total} · {achGame.points} de {achGame.points_total} pts{achGame.unlocked === achGame.total ? ' · completo!' : ''}</span>
+                {#if achGame.game}
+                  {@const lg = games.find((x) => x.id === achGame!.game)}
+                  {#if lg}<button class="btn sm p" data-f onclick={() => launch(lg)}>{lg.has_resume ? 'Continuar' : 'Jogar'}</button>{/if}
+                {/if}
+              </div>
+              {#each achGame.achievements as a (a.id)}
+                <div class="ac" class:got={a.unlocked > 0} data-f tabindex="-1">
+                  <img src={a.unlocked ? a.badge : a.badge_locked} alt="" loading="lazy" />
+                  <span class="t">
+                    <b>{a.title}</b>
+                    <small>{a.description}</small>
+                  </span>
+                  <span class="m">
+                    <b>{a.points} pts</b>
+                    <small>{a.unlocked ? fmtDay(a.unlocked) : a.progress || (a.rarity ? `${a.rarity.toFixed(1)}% dos jogadores` : 'bloqueada')}</small>
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/if}
+      {/if}
       {@render hintbar()}
     </section>
 
@@ -930,6 +1056,13 @@
             </button>
             <button class="opt" data-f onclick={() => setVideo({ gba_color: !st?.video.gba_color })}>
               <div><b>Cores do GBA como no aparelho</b>os jogos foram pintados para a tela escura do GBA; sem isso as cores saem estouradas</div><span class="tg" class:on={st?.video.gba_color}></span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ postfx: nextPostfx(st?.video.postfx) })}>
+              <div><b>Realce nos consoles 3D</b>PS1, N64 e PS2: suaviza o serrilhado e a trama de pontinhos (FXAA) e dá vida às cores apagadas, sem estourar as fortes</div>
+              <span class="val">{POSTFX_LABEL[st?.video.postfx ?? 'aacolor']}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ ps2_enhanced: !st?.video.ps2_enhanced })}>
+              <div><b>Texturas nítidas no PS2</b>filtro anisotrópico 16× (chão e paredes de lado sem borrão) e efeitos de luz e fumaça mais fiéis · custa ~10% de desempenho</div><span class="tg" class:on={st?.video.ps2_enhanced}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ ps1_resolution: nextGeneral('PS1') })}>
               <div><b>Resolução do PS1</b>acima da nativa, desenha pela GPU e corrige os polígonos tremendo · 3× é 720p, 5× passa de 1080p · jogos 2D quase não mudam</div>

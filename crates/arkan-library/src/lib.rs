@@ -681,6 +681,9 @@ mod tests {
         // filtro que não serve no console vale como o padrão
         std::fs::write(Video::path(&dir), br#"{"gba_filter": "crt", "scale": 4}"#).unwrap();
         assert_eq!(Video::load(&dir).filter(Console::Gba), Some(Filter2d::Smooth));
+        std::fs::write(Video::path(&dir), br#"{"postfx": "aa"}"#).unwrap();
+        let v = Video::load(&dir);
+        assert_eq!((v.postfx, v.postfx.next(), v.ps2_enhanced), (PostFx::Aa, PostFx::Off, true));
         std::fs::write(Video::path(&dir), br#"{"scale": 2}"#).unwrap();
         assert_eq!(Video::load(&dir), Video { scale: 2, ..Video::default() });
         std::fs::remove_dir_all(&dir).unwrap();
@@ -718,6 +721,10 @@ pub struct Video {
     /// GBA: cores como na tela do aparelho (menos saturadas e mais escuras que as do jogo
     /// cru, que foram pensadas para ela). Opção do mGBA.
     pub gba_color: bool,
+    /// Pós-processamento dos consoles 3D (PS1, N64, PS2), feito pelo Arkan antes de esticar.
+    pub postfx: PostFx,
+    /// PS2: filtro anisotrópico 16× e blending de precisão alta (opções do core).
+    pub ps2_enhanced: bool,
 }
 
 impl Default for Video {
@@ -733,7 +740,38 @@ impl Default for Video {
             snes_filter: Filter2d::Smooth,
             gba_filter: Filter2d::Smooth,
             gba_color: true,
+            postfx: PostFx::AaColor,
+            ps2_enhanced: true,
         }
+    }
+}
+
+/// Pós-processamento dos consoles 3D, na resolução do jogo (antes de esticar até a tela).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PostFx {
+    Off,
+    /// FXAA: suaviza o serrilhado das bordas.
+    Aa,
+    /// FXAA e realce de cor (vibrance: satura mais as cores apagadas que as fortes).
+    #[default]
+    AaColor,
+}
+
+impl PostFx {
+    pub const ALL: [PostFx; 3] = [PostFx::AaColor, PostFx::Aa, PostFx::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PostFx::Off => "desligado",
+            PostFx::Aa => "sem serrilhado",
+            PostFx::AaColor => "sem serrilhado + cores vivas",
+        }
+    }
+
+    pub fn next(self) -> PostFx {
+        let i = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 }
 
