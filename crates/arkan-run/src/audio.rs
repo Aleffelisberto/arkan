@@ -81,8 +81,18 @@ mod imp {
                 let mut q = queue.lock().unwrap();
                 for frame in out.chunks_mut(channels) {
                     let [l, r] = rs.next(&mut q);
+                    // Mono: a média; estéreo ou mais: L e R nos dois primeiros, silêncio no
+                    // resto (centro, LFE e surround não recebem cópia do estéreo).
+                    if channels == 1 {
+                        frame[0] = T::from_sample((l + r) * 0.5);
+                        continue;
+                    }
                     for (i, s) in frame.iter_mut().enumerate() {
-                        *s = T::from_sample(if i % 2 == 0 { l } else { r });
+                        *s = T::from_sample(match i {
+                            0 => l,
+                            1 => r,
+                            _ => 0.0,
+                        });
                     }
                 }
             },

@@ -10,6 +10,16 @@ pub enum Action {
     Reset,
     Scanlines,
     Fullscreen,
+    /// consoles 3D: bicúbico nítido ou pixel cru
+    Sharp,
+    /// SNES e GBA: pixel cru, suave, TV de tubo ou tela LCD
+    Filter,
+    /// GBA: cores da tela do aparelho ou cruas
+    GbaColor,
+    /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
+    Resolution,
+    /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)
+    Widescreen,
     Quit,
 }
 

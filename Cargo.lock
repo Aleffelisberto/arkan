@@ -165,6 +165,8 @@ dependencies = [
 name = "arkan-libretro"
 version = "0.1.0"
 dependencies = [
+ "ash",
+ "cc",
  "libloading",
  "thiserror 1.0.69",
 ]
