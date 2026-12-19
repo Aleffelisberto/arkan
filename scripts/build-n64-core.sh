@@ -36,9 +36,14 @@ git -C "$SRC" fetch -q origin "$REV" 2>/dev/null || git -C "$SRC" fetch -q origi
 git -C "$SRC" checkout -q --force "$REV"
 git -C "$SRC" clean -q -fdx -e '*.o' -e '*.d'
 git -C "$SRC" apply "$PATCH"
-# O libpng antigo que vem junto inclui <fp.h> (dos Macs clássicos) quando vê TARGET_OS_MAC, e
-# os SDKs novos definem TARGET_OS_MAC: num build do zero ele não acha o arquivo. As versões
-# novas do libpng tiraram essa condição; aqui também.
+# O zlib e o libpng antigos que vêm junto tratam TARGET_OS_MAC como o Mac clássico (zlib troca
+# o fdopen por NULL, libpng inclui <fp.h>), e os SDKs novos definem TARGET_OS_MAC: num build do
+# zero com o Xcode 16 os cabeçalhos do sistema quebram. As versões novas dos dois tiraram essa
+# condição; aqui também.
+for f in custom/dependencies/libzlib/zutil.h libretro-common/include/compat/zutil.h \
+         libretro-common/include/compat/zlib/zutil.h; do
+  sed -i '' 's/defined(MACOS) || defined(TARGET_OS_MAC)/defined(MACOS)/' "$SRC/$f"
+done
 sed -i '' 's/defined(__SC__) || defined(TARGET_OS_MAC)/defined(__SC__)/' "$SRC/custom/dependencies/libpng/pngpriv.h"
 
 make -C "$SRC" -j"$(sysctl -n hw.ncpu)" platform=osx
