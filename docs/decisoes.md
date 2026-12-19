@@ -148,6 +148,23 @@ Registro das decisões tomadas antes do código, para consulta.
     não (mostra um aviso em vez de mandar um hash errado).
   - **Rede:** uma thread por sessão atende as requisições em ordem, com tempo limite (10 s
     para conectar, 30 s para ler).
+  - **Conquistas no menu do jogo:** item "Conquistas" (X de Y) no menu de pausa quando há
+    sessão; abre uma lista desenhada na própria camada do menu, com os dados tirados da
+    sessão na hora (inclui progresso medido, ex.: "3/10"). Só texto: os pontos ficam no
+    lugar do emblema, para não depender de baixar imagens (que offline nem existiriam).
+  - **Sem internet:** a cada jogo aberto com conexão, o runtime guarda as respostas de
+    `achievementsets` (lista de conquistas, pelo hash) e `startsession` (já desbloqueadas,
+    pelo id do jogo) em `cheevos/offline/`. Sem conexão (erro de rede ou 5xx), responde
+    com essas cópias, e o login é montado a partir da conta gravada (o token não é copiado
+    para outro arquivo). Conquistas feitas assim recebem um "sucesso" local, vão para
+    `cheevos/offline/pending.json` e são marcadas na sessão guardada (para não dispararem
+    de novo). Quando uma requisição volta a dar certo (o ping a cada 2 minutos testa), o
+    runtime envia a fila; sem jogo aberto, o hub tenta a cada 2 minutos. O envio usa o
+    `o` (segundos desde o desbloqueio) da API, assinado pela própria rcheevos
+    (`csrc/award.c`), que o servidor aceita como desbloqueio atrasado. Recusa definitiva
+    (4xx, ex.: conquista apagada) tira da fila; erro de rede ou 5xx mantém. Jogo nunca
+    aberto com internet fica sem conquistas offline, com aviso. Para testar sem desligar a
+    rede: `ARKAN_RA_OFFLINE=1`.
   - **Ação pendente:** registrar o Arkan como cliente casual com a RAdmin
     (https://retroachievements.org/messages/create?to=RAdmin), com o User-Agent e o link do projeto.
 

@@ -884,6 +884,7 @@
           <span class="tag o">{ach.user.username}</span>
           <span class="tag gold">{ach.user.score.toLocaleString('pt-BR')} pts</span>
           {#if achTotals.total}<span class="tag o">{achTotals.unlocked} de {achTotals.total} conquistas</span>{/if}
+          {#if ach.pending}<span class="tag o">{ach.pending} {ach.pending === 1 ? 'conquista' : 'conquistas'} esperando internet</span>{/if}
         {/if}
       </div>
       {#if stack.includes('ach')}

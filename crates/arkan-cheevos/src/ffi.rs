@@ -195,6 +195,20 @@ extern "C" {
     ) -> c_int;
     pub fn rc_libretro_memory_read(regions: *const rc_libretro_memory_regions_t, address: u32, buffer: *mut u8, num_bytes: u32) -> u32;
 
+    /// `csrc/award.c`.
+    pub fn arkan_rc_award_request(
+        user: *const c_char,
+        token: *const c_char,
+        achievement_id: u32,
+        hardcore: u32,
+        game_hash: *const c_char,
+        seconds_since_unlock: u32,
+        url: *mut c_char,
+        url_size: usize,
+        post: *mut c_char,
+        post_size: usize,
+    ) -> c_int;
+
     /// `csrc/hash.c`.
     pub fn arkan_rc_hash(hash: *mut c_char, console_id: u32, path: *const c_char, on_error: rc_hash_message_callback_func) -> c_int;
 

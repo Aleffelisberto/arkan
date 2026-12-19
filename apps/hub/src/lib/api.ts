@@ -58,6 +58,8 @@ export interface CheevoGame {
 }
 
 export interface Achievements {
+  /** feitas sem internet, ainda não enviadas */
+  pending: number
   user: { username: string; score: number } | null
   games: CheevoGame[]
 }

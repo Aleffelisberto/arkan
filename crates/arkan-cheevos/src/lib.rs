@@ -15,6 +15,9 @@
 //! RetroAchievements (veja docs/decisoes.md).
 
 mod ffi;
+mod offline;
+
+pub use offline::{flush_pending, load_pending, Flushed, Pending};
 
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -306,6 +309,8 @@ pub enum Event {
     Completed { title: String },
     /// Erro de login, de rede ou do servidor, já explicado em português.
     Error(String),
+    /// Aviso que não é erro (ex.: jogando sem internet), já em português.
+    Notice(String),
 }
 
 struct Job {
@@ -321,6 +326,12 @@ struct Reply {
     status: i32,
     callback: ffi::rc_client_server_callback_t,
     data: usize,
+}
+
+/// O que a thread de rede devolve para a thread do jogo.
+enum Msg {
+    Reply(Reply),
+    Notice(String),
 }
 
 /// Estado acessado pelos callbacks da rcheevos, sempre na thread do jogo.
@@ -430,7 +441,7 @@ fn media(url: &str, fallback: impl FnOnce() -> String) -> String {
 pub struct Session {
     client: *mut ffi::rc_client_t,
     inner: Box<Inner>,
-    replies: mpsc::Receiver<Reply>,
+    replies: mpsc::Receiver<Msg>,
     /// Hash sendo calculado em outra thread; depois, pronto à espera do login.
     hashing: Option<mpsc::Receiver<Result<String, String>>>,
     hash: Option<CString>,
@@ -489,10 +500,28 @@ unsafe extern "C" fn server_call(
 }
 
 /// Uma thread de rede por sessão, atendendo em ordem: a rcheevos faz poucas
-/// requisições, e assim nunca há threads sem limite.
-fn network_worker(user_agent: String, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<Reply>) {
-    for job in jobs {
-        let req = agent().request(if job.post.is_some() { "POST" } else { "GET" }, &job.url).set("User-Agent", &user_agent);
+/// requisições, e assim nunca há threads sem limite. Sem internet, responde com
+/// as cópias guardadas e guarda as conquistas para depois (veja [`offline`]).
+struct Net {
+    user_agent: String,
+    data: PathBuf,
+    account: Account,
+    /// Jogo da sessão (do `startsession`), para marcar as conquistas na cópia guardada.
+    game: u32,
+    hash: String,
+    /// Depois de uma falha de rede, evita esperar o tempo limite de novo em cada
+    /// requisição; o ping (a cada 2 minutos) continua testando a conexão.
+    offline_until: Option<std::time::Instant>,
+    told_offline: bool,
+    out: mpsc::Sender<Msg>,
+}
+
+impl Net {
+    fn send(&self, job: &Job) -> (i32, String) {
+        if offline::simulated() {
+            return (ffi::RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR, String::new());
+        }
+        let req = agent().request(if job.post.is_some() { "POST" } else { "GET" }, &job.url).set("User-Agent", &self.user_agent);
         let res = match &job.post {
             Some(body) => req
                 .set(
@@ -502,13 +531,125 @@ fn network_worker(user_agent: String, jobs: mpsc::Receiver<Job>, replies: mpsc::
                 .send_string(body),
             None => req.call(),
         };
-        let (status, body) = match res {
+        match res {
             Ok(r) => (r.status() as i32, r.into_string().unwrap_or_default()),
             Err(ureq::Error::Status(code, r)) => (code as i32, r.into_string().unwrap_or_default()),
             Err(_) => (ffi::RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR, String::new()),
-        };
-        if replies.send(Reply { body: body.into_bytes(), status, callback: job.callback, data: job.data }).is_err() {
+        }
+    }
+
+    fn notice(&mut self) {
+        if !self.told_offline {
+            self.told_offline = true;
+            let _ = self.out.send(Msg::Notice(
+                "RetroAchievements sem internet: as conquistas ficam guardadas e são enviadas quando a conexão voltar".into(),
+            ));
+        }
+    }
+
+    /// Atende uma requisição; devolve (status, corpo) para a rcheevos.
+    fn handle(&mut self, job: &Job) -> (i32, String) {
+        let p = offline::params(&job.url, job.post.as_deref());
+        let r = p.get("r").map(String::as_str).unwrap_or("");
+        let skip = r != "ping" && self.offline_until.is_some_and(|t| std::time::Instant::now() < t);
+        let (mut status, mut body) = if skip { (ffi::RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR, String::new()) } else { self.send(job) };
+        let offline = !(0..500).contains(&status);
+        if !offline {
+            self.offline_until = None;
+        } else if !skip {
+            self.offline_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+        }
+        match r {
+            "login2" if offline => {
+                body = offline::login_body(&self.account);
+                status = 200;
+                self.notice();
+            }
+            "achievementsets" | "startsession" => {
+                if r == "startsession" {
+                    self.game = p.get("g").and_then(|g| g.parse().ok()).unwrap_or(0);
+                    if let Some(m) = p.get("m") {
+                        self.hash = m.clone();
+                    }
+                }
+                if let Some(key) = offline::cache_key(&p) {
+                    if !offline && status == 200 && offline::succeeded(&body) {
+                        offline::cache_store(&self.data, &key, &body);
+                    } else if offline {
+                        match offline::cache_load(&self.data, &key) {
+                            Some(c) => {
+                                body = if r == "startsession" { offline::session_now(&c) } else { c };
+                                status = 200;
+                                self.notice();
+                            }
+                            None => {
+                                body = serde_json::json!({"Success": false, "Error": "sem internet, e este jogo ainda não foi aberto com conexão. As conquistas dele ficam desligadas desta vez"}).to_string();
+                                status = 200;
+                            }
+                        }
+                    }
+                }
+            }
+            "awardachievement" => {
+                let a: u32 = p.get("a").and_then(|a| a.parse().ok()).unwrap_or(0);
+                let hardcore = p.get("h").is_some_and(|h| h == "1");
+                let when = offline::now().saturating_sub(p.get("o").and_then(|o| o.parse().ok()).unwrap_or(0));
+                if offline && a != 0 {
+                    let pending = Pending {
+                        user: self.account.username.clone(),
+                        achievement: a,
+                        hardcore,
+                        hash: p.get("m").cloned().unwrap_or_else(|| self.hash.clone()),
+                        game: self.game,
+                        when,
+                    };
+                    match offline::queue(&self.data, pending) {
+                        Ok(()) => {
+                            body = offline::award_body(a, self.account.score);
+                            status = 200;
+                            self.notice();
+                        }
+                        // sem onde guardar: deixa a rcheevos tentar de novo enquanto o jogo estiver aberto
+                        Err(e) => eprintln!("RetroAchievements: não deu para guardar a conquista: {e}"),
+                    }
+                }
+                if status == 200 {
+                    offline::mark_unlocked(&self.data, self.game, a, hardcore, when);
+                }
+            }
+            _ => {}
+        }
+        (status, body)
+    }
+
+    /// Com a conexão de volta, envia o que ficou guardado.
+    fn flush(&mut self) {
+        if self.offline_until.is_some() || offline::load_pending(&self.data).is_empty() {
+            return;
+        }
+        let f = flush_pending(&self.data, &self.account, &self.user_agent);
+        if f.sent > 0 {
+            let n = f.sent;
+            let _ = self.out.send(Msg::Notice(format!(
+                "RetroAchievements: {n} {} sem internet {} enviada{}",
+                if n == 1 { "conquista feita" } else { "conquistas feitas" },
+                if n == 1 { "foi" } else { "foram" },
+                if n == 1 { "" } else { "s" },
+            )));
+        }
+        self.told_offline = false;
+    }
+}
+
+fn network_worker(mut net: Net, jobs: mpsc::Receiver<Job>) {
+    for job in jobs {
+        let (status, body) = net.handle(&job);
+        let ok = status == 200;
+        if net.out.send(Msg::Reply(Reply { body: body.into_bytes(), status, callback: job.callback, data: job.data })).is_err() {
             break; // a sessão acabou
+        }
+        if ok {
+            net.flush();
         }
     }
 }
@@ -580,8 +721,16 @@ impl Session {
     /// Começa a sessão: login com o token e, em paralelo, o hash do jogo.
     /// `core` é (nome, versão) do core, para o User-Agent; `memory` é lida
     /// agora e seus ponteiros precisam valer enquanto a sessão existir.
+    /// `data` é a pasta de dados do Arkan (cópias para jogar sem internet).
     /// O erro já vem explicado em português, pronto para mostrar.
-    pub fn start(account: &Account, rom_path: &Path, console: Console, core: (&str, &str), memory: &Memory) -> Result<Self, String> {
+    pub fn start(
+        account: &Account,
+        data: &Path,
+        rom_path: &Path,
+        console: Console,
+        core: (&str, &str),
+        memory: &Memory,
+    ) -> Result<Self, String> {
         if let Some(ext) = unsupported_format(rom_path) {
             return Err(format!("RetroAchievements: conquistas ainda não funcionam com .{ext}"));
         }
@@ -616,10 +765,19 @@ impl Session {
             let mut clause = [0 as c_char; 64];
             ffi::rc_client_get_user_agent_clause(client, clause.as_mut_ptr(), clause.len());
             inner.user_agent = format!("{} {}", user_agent(Some(core)), cstr(clause.as_ptr()));
-            let ua = inner.user_agent.clone();
+            let net = Net {
+                user_agent: inner.user_agent.clone(),
+                data: data.to_path_buf(),
+                account: account.clone(),
+                game: 0,
+                hash: String::new(),
+                offline_until: None,
+                told_offline: false,
+                out: replies_tx,
+            };
             // a partir daqui a sessão é dona do cliente: qualquer saída passa pelo Drop
             let session = Self { client, inner, replies, hashing: Some(hashing), hash: None };
-            if let Err(e) = std::thread::Builder::new().name("rcheevos-net".into()).spawn(move || network_worker(ua, jobs, replies_tx)) {
+            if let Err(e) = std::thread::Builder::new().name("rcheevos-net".into()).spawn(move || network_worker(net, jobs)) {
                 return Err(format!("RetroAchievements: {e}"));
             }
             ffi::rc_client_enable_logging(client, ffi::RC_CLIENT_LOG_LEVEL_WARN, Some(on_log));
@@ -634,7 +792,14 @@ impl Session {
 
     /// Entrega as respostas HTTP e o hash prontos e devolve os eventos novos.
     pub fn pump(&mut self) -> Vec<Event> {
-        while let Ok(r) = self.replies.try_recv() {
+        while let Ok(m) = self.replies.try_recv() {
+            let r = match m {
+                Msg::Reply(r) => r,
+                Msg::Notice(n) => {
+                    self.inner.events.push(Event::Notice(n));
+                    continue;
+                }
+            };
             let resp = ffi::rc_api_server_response_t {
                 body: r.body.as_ptr() as *const c_char,
                 body_length: r.body.len(),
@@ -759,6 +924,44 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_award_is_queued_and_marked() {
+        // só esta parte do processo de teste fica "sem internet"
+        unsafe { std::env::set_var("ARKAN_RA_OFFLINE", "1") };
+        let data = std::env::temp_dir().join(format!("arkan-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (out, rx) = mpsc::channel();
+        let account = Account { username: "fulano".into(), token: "tok".into(), score: 10 };
+        let mut net = Net { user_agent: "t".into(), data: data.clone(), account, game: 0, hash: String::new(), offline_until: None, told_offline: false, out };
+        let job = |post: &str| Job { url: "https://retroachievements.org/dorequest.php".into(), post: Some(post.into()), content_type: String::new(), callback: None, data: 0 };
+
+        // login sem internet: montado da conta
+        let (st, body) = net.handle(&job("r=login2&u=fulano&t=tok"));
+        assert_eq!(st, 200);
+        assert!(body.contains("\"User\":\"fulano\""));
+        // jogo nunca aberto com internet: erro explicado
+        let (st, body) = net.handle(&job("r=achievementsets&u=fulano&t=tok&m=abc"));
+        assert_eq!(st, 200);
+        assert!(!offline::succeeded(&body));
+        // com a sessão guardada, ela volta com a hora atual
+        offline::cache_store(&data, "session-9", r#"{"Success":true,"Unlocks":[],"ServerNow":1}"#);
+        let (st, body) = net.handle(&job("r=startsession&u=fulano&t=tok&g=9&h=0&m=abc"));
+        assert_eq!(st, 200);
+        assert!(offline::succeeded(&body) && !body.contains("\"ServerNow\":1}"));
+        // conquista: "sucesso" local, guardada na fila e marcada na sessão
+        let (st, body) = net.handle(&job("r=awardachievement&u=fulano&t=tok&a=55&h=0&m=abc&v=x"));
+        assert_eq!(st, 200);
+        assert!(body.contains("\"AchievementID\":55"));
+        let q = load_pending(&data);
+        assert_eq!((q.len(), q[0].achievement, q[0].game, q[0].hash.as_str()), (1, 55, 9, "abc"));
+        assert!(offline::cache_load(&data, "session-9").unwrap().contains("\"ID\":55"));
+        // um aviso só por sessão
+        assert_eq!(rx.try_iter().filter(|m| matches!(m, Msg::Notice(_))).count(), 1);
+        // sem internet, o envio deixa tudo na fila
+        assert_eq!(flush_pending(&data, &net.account, "t"), Flushed { sent: 0, dropped: 0, left: 1 });
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn game_progress_roundtrip_and_totals() {

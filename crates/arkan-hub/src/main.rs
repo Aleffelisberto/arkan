@@ -167,7 +167,10 @@ impl Hub {
                 })
             })
             .collect();
+        let pending = arkan_cheevos::load_pending(&self.data);
         serde_json::json!({
+            // conquistas feitas sem internet que ainda não chegaram ao site
+            "pending": pending.iter().filter(|p| account.as_ref().is_some_and(|a| a.username == p.user)).count(),
             "user": account.map(|a| serde_json::json!({"username": a.username, "score": score})),
             "games": games,
         })
@@ -336,6 +339,26 @@ fn fingerprint(folders: &[PathBuf]) -> u64 {
 
 /// Olha as pastas a cada 3 s e reescaneia quando algo muda, avisando dos jogos novos.
 /// O scan roda fora do lock: a interface continua respondendo enquanto ele lê os arquivos.
+/// Conquistas feitas sem internet: o hub tenta enviar de tempos em tempos, mesmo
+/// sem jogo aberto (com jogo aberto, quem envia é o runtime).
+fn send_offline_cheevos(hub: Arc<Mutex<Hub>>) {
+    loop {
+        let (data, playing) = {
+            let h = lock(&hub);
+            (h.data.clone(), h.playing.is_some())
+        };
+        if !playing && !arkan_cheevos::load_pending(&data).is_empty() {
+            if let Some(acc) = arkan_cheevos::Account::load(&data) {
+                let f = arkan_cheevos::flush_pending(&data, &acc, &arkan_cheevos::user_agent(None));
+                if f.sent > 0 || f.dropped > 0 {
+                    eprintln!("RetroAchievements: {} conquistas offline enviadas, {} recusadas, {} na fila", f.sent, f.dropped, f.left);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(120));
+    }
+}
+
 fn watch_folders(hub: Arc<Mutex<Hub>>) {
     let folders = || lock(&hub).config.folders.clone();
     let mut last = fingerprint(&folders());
@@ -1081,6 +1104,10 @@ fn main() -> Result<()> {
 
     let hub = Arc::new(Mutex::new(Hub::load(data.clone())));
     pad::spawn();
+    std::thread::Builder::new().name("cheevos-offline".into()).spawn({
+        let hub = hub.clone();
+        move || send_offline_cheevos(hub)
+    })?;
     std::thread::spawn({
         let hub = hub.clone();
         move || {

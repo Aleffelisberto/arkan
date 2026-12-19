@@ -29,6 +29,7 @@ fn main() {
         }
     }
     build.file("csrc/hash.c");
+    build.file("csrc/award.c");
     build.compile("rcheevos");
     println!("cargo:rerun-if-changed=rcheevos");
     println!("cargo:rerun-if-changed=csrc");

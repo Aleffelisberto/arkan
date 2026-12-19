@@ -16,7 +16,7 @@ use arkan_library::{Console, Filter2d, PostFx};
 use menu::{Action, Item};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -415,7 +415,8 @@ struct App {
     scanlines: bool,
     /// Diagnóstico: ARKAN_AUTOQUIT=<segundos> fecha o jogo sozinho.
     quit_at: Option<Instant>,
-    /// Diagnóstico: ARKAN_MENU=<segundos> abre o menu sozinho (para capturas de tela).
+    /// Diagnóstico: ARKAN_MENU=<segundos> abre o menu sozinho (para capturas de tela);
+    /// com ARKAN_MENU_CHEEVOS=1, já na lista de conquistas.
     menu_at: Option<Instant>,
     had_focus: bool,
     /// Nome do jogo para o menu ("The Legend of Zelda: A Link to the Past").
@@ -430,6 +431,10 @@ struct App {
     /// Jogo à espera da memória do core para ligar as conquistas (o Mupen64Plus-Next
     /// só aloca a RAM do N64 no primeiro frame).
     cheevos_rom: Option<PathBuf>,
+    /// Último retrato das conquistas (para o item do menu).
+    cheevo_progress: Option<arkan_cheevos::GameProgress>,
+    /// Lista de conquistas aberta no menu.
+    cheevo_view: Option<menu::CheevoView>,
     /// A camada de interface precisa ser redesenhada.
     dirty: bool,
     /// Frames rodados desde que o jogo abriu.
@@ -512,6 +517,8 @@ impl App {
             toasts: Default::default(),
             cheevos: None,
             cheevos_rom: None,
+            cheevo_progress: None,
+            cheevo_view: None,
         }
     }
 
@@ -616,7 +623,7 @@ impl App {
                 })
                 .collect(),
         };
-        match arkan_cheevos::Session::start(&account, rom, console, (&info.name, &info.version), &memory) {
+        match arkan_cheevos::Session::start(&account, &self.data, rom, console, (&info.name, &info.version), &memory) {
             Ok(s) => self.cheevos = Some(s),
             Err(msg) => {
                 eprintln!("{msg}");
@@ -643,6 +650,7 @@ impl App {
                 if let Err(e) = p.save(&self.data, &self.stem) {
                     eprintln!("falha ao gravar o progresso das conquistas: {e}");
                 }
+                self.cheevo_progress = Some(p);
             }
         }
         for e in events {
@@ -661,6 +669,7 @@ impl App {
                     self.queue_toast(format!("Todas as conquistas de {title}!"), Duration::from_secs(6))
                 }
                 Event::Error(msg) => self.queue_toast(msg, Duration::from_secs(5)),
+                Event::Notice(msg) => self.queue_toast(msg, Duration::from_secs(5)),
             }
         }
     }
@@ -717,9 +726,19 @@ impl App {
                 enabled: state.is_some(),
             },
             Item { action: Action::Reset, label: "Reiniciar o jogo", value: String::new(), enabled: true },
+        ];
+        // conquistas: só com a sessão do RetroAchievements ativa
+        if self.cheevos.is_some() {
+            let value = match &self.cheevo_progress {
+                Some(p) => format!("{} de {}", p.unlocked(), p.achievements.len()),
+                None => "carregando".into(),
+            };
+            items.push(Item { action: Action::Cheevos, label: "Conquistas", value, enabled: self.cheevo_progress.is_some() });
+        }
+        items.extend([
             Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true },
             Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true },
-        ];
+        ]);
         if self.is_3d {
             items.push(Item {
                 action: Action::Sharp,
@@ -790,6 +809,7 @@ impl App {
 
     fn close_menu(&mut self) {
         self.menu.open = false;
+        self.cheevo_view = None;
         self.input.clear();
         self.next_frame = Instant::now();
         self.dirty = true;
@@ -803,6 +823,14 @@ impl App {
     fn act(&mut self, a: Action, el: &ActiveEventLoop) {
         match a {
             Action::Resume => self.close_menu(),
+            Action::Cheevos => {
+                // direto da sessão: inclui o progresso medido agora (ex.: "3/10")
+                let p = self.cheevos.as_ref().and_then(|c| c.progress()).or_else(|| self.cheevo_progress.clone());
+                if let Some(p) = p {
+                    self.cheevo_view = Some(menu::CheevoView::new(p));
+                    self.dirty = true;
+                }
+            }
             Action::Save => {
                 self.close_menu();
                 self.save_state();
@@ -893,6 +921,22 @@ impl App {
             }
             return;
         }
+        if let Some(v) = self.cheevo_view.as_mut() {
+            match n {
+                Nav::Up | Nav::Down => {
+                    if v.step(if n == Nav::Up { -1 } else { 1 }) {
+                        self.dirty = true;
+                    }
+                }
+                Nav::Back => {
+                    self.cheevo_view = None;
+                    self.dirty = true;
+                }
+                Nav::Menu => self.close_menu(),
+                Nav::Ok => {}
+            }
+            return;
+        }
         match n {
             Nav::Up | Nav::Down => {
                 let items = self.items();
@@ -952,7 +996,14 @@ impl App {
             let (cw, ch) = r.size();
             let s = w.scale_factor() as f32;
             let mut c = overlay::Canvas::new(cw, ch);
-            if self.menu.open {
+            if let (true, Some(v)) = (self.menu.open, self.cheevo_view.as_mut()) {
+                let now = SystemTime::now();
+                let when = |t: i64| {
+                    let at = UNIX_EPOCH + Duration::from_secs(t.max(0) as u64);
+                    ago(now.duration_since(at).unwrap_or_default())
+                };
+                menu::draw_cheevos(&mut c, &mut self.fonts, s, v, when);
+            } else if self.menu.open {
                 menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel);
             }
             if let Some((msg, _)) = &self.toast {
@@ -966,6 +1017,10 @@ impl App {
     /// Atalhos do frontend. Retorna `true` se a tecla foi consumida.
     fn hotkey(&mut self, code: KeyCode) -> bool {
         match code {
+            KeyCode::Escape if self.cheevo_view.is_some() => {
+                self.cheevo_view = None;
+                self.dirty = true;
+            }
             KeyCode::Escape if self.menu.open => self.close_menu(),
             KeyCode::Escape => self.open_menu(),
             KeyCode::F2 => self.save_state(),
@@ -1171,6 +1226,10 @@ impl ApplicationHandler for App {
         if self.menu_at.is_some_and(|t| now >= t) {
             self.menu_at = None;
             self.open_menu();
+            // ARKAN_MENU_CHEEVOS=1: já entra na lista de conquistas (capturas de tela)
+            if std::env::var_os("ARKAN_MENU_CHEEVOS").is_some() {
+                self.act(Action::Cheevos, el);
+            }
         }
         self.cheevo_events();
         if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
@@ -1320,6 +1379,7 @@ fn ago(d: Duration) -> String {
         0..=59 => "agora".into(),
         60..=3599 => format!("há {} min", s / 60),
         3600..=86399 => format!("há {} h", s / 3600),
+        86400..=172799 => "ontem".into(),
         _ => format!("há {} dias", s / 86400),
     }
 }

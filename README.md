@@ -30,7 +30,7 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
 | `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
 | `crates/arkan-hub` | Servidor local que serve a interface no navegador e abre o `arkan-run`. Ponte até o app Tauri |
-| `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos: login por token, conquistas durante o jogo e o retrato que a tela "Conquistas" do hub mostra |
+| `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos: login por token, conquistas durante o jogo (também sem internet, enviadas depois) e o retrato que a tela "Conquistas" do hub mostra |
 | `apps/hub` | Interface do hub (Svelte 5 + Vite), a mesma que vai para o Tauri |
 
 ## Rodando o hub (versão no navegador)
