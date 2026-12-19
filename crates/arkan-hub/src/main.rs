@@ -898,6 +898,9 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             if let Some(x) = b["ps2_enhanced"].as_bool() {
                 v.ps2_enhanced = x;
             }
+            if let Some(x) = b["ps2_bios_intro"].as_bool() {
+                v.ps2_bios_intro = x;
+            }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
                 Err(e) => err(format!("não foi possível gravar os ajustes: {e}")),

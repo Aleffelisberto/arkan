@@ -21,6 +21,8 @@ pub enum Action {
     PostFx,
     /// PS2: filtro anisotrópico e blending de precisão alta
     Ps2Quality,
+    /// PS2: mostra ou pula a abertura da BIOS (vale ao abrir o jogo de novo)
+    Ps2Intro,
     /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
     Resolution,
     /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)

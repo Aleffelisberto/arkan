@@ -1065,6 +1065,9 @@
             <button class="opt" data-f onclick={() => setVideo({ ps2_enhanced: !st?.video.ps2_enhanced })}>
               <div><b>Texturas nítidas no PS2</b>filtro anisotrópico 16× (chão e paredes de lado sem borrão) e efeitos de luz e fumaça mais fiéis · custa ~10% de desempenho</div><span class="tg" class:on={st?.video.ps2_enhanced}></span>
             </button>
+            <button class="opt" data-f onclick={() => setVideo({ ps2_bios_intro: !st?.video.ps2_bios_intro })}>
+              <div><b>Abertura do PS2</b>mostra a animação da BIOS (os cubos e o som de ligar) antes do jogo · "Continuar de onde parou" pula a abertura de qualquer jeito</div><span class="tg" class:on={st?.video.ps2_bios_intro}></span>
+            </button>
             <button class="opt" data-f onclick={() => setVideo({ ps1_resolution: nextGeneral('PS1') })}>
               <div><b>Resolução do PS1</b>acima da nativa, desenha pela GPU e corrige os polígonos tremendo · 3× é 720p, 5× passa de 1080p · jogos 2D quase não mudam</div>
               <span class="val">{resLabel(resGeneral('PS1'))}</span>

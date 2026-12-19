@@ -112,6 +112,12 @@ Registro das decisões tomadas antes do código, para consulta.
   foco direcional próprio.
 - **Cores:** bsnes (SNES), SwanStation (PS1) e Mupen64Plus-Next (N64), GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
   uso comercial; DuckStation, por mudar para uma licença que restringe redistribuição.
+- **Abertura da BIOS do PS2:** o ParaLLEl PS2 pula a abertura (`pcsx2_fastboot`, ligado por
+  padrão); o Arkan deixa assim e oferece "Abertura do PS2" (`ps2_bios_intro`, desligada). No
+  Mac a abertura roda a ~25 fps: o recompilador ARM do core (lrps2, "Phase C.3") só traduz o
+  começo de cada bloco e entrega o resto ao interpretador, e o programa da abertura passa quase
+  todo o tempo nele (amostrado: `intADDIU`, `intLW`, `intBEQ`…). Resolução, realce, texturas,
+  modo de leitura da GPU e clock do EE não mudam nada. O jogo em si fica no caminho traduzido.
 - **RetroAchievements:** via `rcheevos` (MIT, vendorizada em `crates/arkan-cheevos/rcheevos`,
   v12.5.0), com o `rc_client`. Regras conferidas em dezembro de 2026
   ([Hardcore Compliance Requirements](https://docs.retroachievements.org/general/hardcore-compliance-requirements.html)):

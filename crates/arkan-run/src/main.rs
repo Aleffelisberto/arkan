@@ -199,6 +199,8 @@ fn main() -> Result<()> {
         for (k, v) in ps2_quality(video.ps2_enhanced) {
             options.push((k.into(), v.into()));
         }
+        // a abertura da BIOS só aparece sem o Fast Boot do core
+        options.push(("pcsx2_fastboot".into(), (if video.ps2_bios_intro { "disabled" } else { "enabled" }).into()));
         if game.widescreen == Some(true) {
             options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
         }
@@ -753,6 +755,8 @@ impl App {
         if self.console == Some(Console::Ps2) {
             let v = if self.video.ps2_enhanced { "nítidas (16×)" } else { "originais" };
             items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true });
+            let v = if self.video.ps2_bios_intro { "mostrar" } else { "pular" };
+            items.push(Item { action: Action::Ps2Intro, label: "Abertura do PS2", value: v.into(), enabled: true });
         }
         if let Some(f) = self.console.and_then(|c| self.video.filter(c)) {
             items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true });
@@ -886,6 +890,17 @@ impl App {
                     self.core.set_option(k, v);
                 }
                 self.save_video();
+                self.dirty = true;
+            }
+            Action::Ps2Intro => {
+                // o core só lê ao ligar: vale da próxima vez que o jogo abrir
+                self.video.ps2_bios_intro = !self.video.ps2_bios_intro;
+                self.save_video();
+                self.status(if self.video.ps2_bios_intro {
+                    "A abertura do PS2 aparece da próxima vez que abrir um jogo"
+                } else {
+                    "Da próxima vez, o jogo abre direto, sem a abertura do PS2"
+                });
                 self.dirty = true;
             }
             Action::GbaColor => {

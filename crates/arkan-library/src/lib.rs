@@ -683,7 +683,9 @@ mod tests {
         assert_eq!(Video::load(&dir).filter(Console::Gba), Some(Filter2d::Smooth));
         std::fs::write(Video::path(&dir), br#"{"postfx": "aa"}"#).unwrap();
         let v = Video::load(&dir);
-        assert_eq!((v.postfx, v.postfx.next(), v.ps2_enhanced), (PostFx::Aa, PostFx::Off, true));
+        assert_eq!((v.postfx, v.postfx.next(), v.ps2_enhanced, v.ps2_bios_intro), (PostFx::Aa, PostFx::Off, true, false));
+        std::fs::write(Video::path(&dir), br#"{"ps2_bios_intro": true}"#).unwrap();
+        assert!(Video::load(&dir).ps2_bios_intro);
         std::fs::write(Video::path(&dir), br#"{"scale": 2}"#).unwrap();
         assert_eq!(Video::load(&dir), Video { scale: 2, ..Video::default() });
         std::fs::remove_dir_all(&dir).unwrap();
@@ -725,6 +727,8 @@ pub struct Video {
     pub postfx: PostFx,
     /// PS2: filtro anisotrópico 16× e blending de precisão alta (opções do core).
     pub ps2_enhanced: bool,
+    /// PS2: mostra a abertura da BIOS ao ligar (o core pula por padrão, com o Fast Boot).
+    pub ps2_bios_intro: bool,
 }
 
 impl Default for Video {
@@ -742,6 +746,7 @@ impl Default for Video {
             gba_color: true,
             postfx: PostFx::AaColor,
             ps2_enhanced: true,
+            ps2_bios_intro: false,
         }
     }
 }

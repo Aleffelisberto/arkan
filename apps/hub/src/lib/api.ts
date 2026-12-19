@@ -122,6 +122,8 @@ export interface Video {
   postfx: PostFx
   /** PS2: filtro anisotrópico 16× e blending de precisão alta */
   ps2_enhanced: boolean
+  /** PS2: mostra a abertura da BIOS ao abrir o jogo (o core pula por padrão) */
+  ps2_bios_intro: boolean
 }
 
 export type PostFx = 'off' | 'aa' | 'aacolor'
