@@ -43,7 +43,7 @@ Privacidade e Segurança › Abrir Mesmo Assim (o app ainda não é notarizado p
 de Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro, com os ajustes do Arkan.
 
 Para publicar uma versão: `git tag v0.2.0 && git push origin v0.2.0`. O fluxo
-`.github/workflows/release.yml` monta o app num macOS 14 (para abrir em mais Macs), compila os
+`.github/workflows/release.yml` monta o app num macOS 15 (para abrir em mais Macs), compila os
 cores, gera o `.dmg` e cria a Release. Rodando o fluxo à mão, o `.dmg` fica como artefato.
 
 ## App (macOS)

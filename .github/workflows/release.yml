@@ -14,7 +14,7 @@ jobs:
   macos:
     # Apple Silicon. As bibliotecas do Homebrew (MoltenVK e o loader do Vulkan) saem feitas
     # para o macOS da máquina: uma versão mais antiga aqui deixa o app abrir em mais Macs.
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
