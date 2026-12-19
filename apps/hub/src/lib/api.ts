@@ -19,6 +19,8 @@ export interface Game {
   has_state: boolean
   /** há um estado gravado ao sair: dá para continuar de onde parou */
   has_resume: boolean
+  /** ponto de "continuar" da sessão anterior (segundos desde 1970) */
+  prev_resume: number | null
   /** ajustes só deste jogo; null segue o geral */
   /** `resolution`: múltiplo da nativa (passos em State.resolution_steps); widescreen só no PS2 */
   settings: { resolution: number | null; widescreen: boolean | null }
@@ -122,6 +124,9 @@ export interface Video {
   postfx: PostFx
   /** PS2: filtro anisotrópico 16× e blending de precisão alta */
   ps2_enhanced: boolean
+  /** PS2: mostra a abertura da BIOS ao abrir o jogo (o core pula por padrão) */
+  ps2_bios_intro: boolean
+  rumble: boolean
 }
 
 export type PostFx = 'off' | 'aa' | 'aacolor'
@@ -216,6 +221,7 @@ export const api = {
   raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
   raLogout: () => call<State>('/api/ra/logout', {}),
   launch: (id: string, resume = false) => call<State>('/api/launch', { id, resume }),
+  previousResume: (id: string) => call<State>('/api/resume/previous', { id }),
   stop: () => call<State>('/api/stop', {}),
   setGame: (id: string, s: { resolution?: number | null; widescreen?: boolean | null }) => call<State>('/api/game', { id, ...s }),
   setControls: (c: Controls | { reset: true }) => call<State>('/api/controls', c),

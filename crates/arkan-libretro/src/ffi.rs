@@ -82,6 +82,13 @@ pub struct retro_core_options_v2_intl {
     pub local: *const retro_core_options_v2,
 }
 pub const ENV_SET_GEOMETRY: c_uint = 37;
+pub const ENV_GET_RUMBLE_INTERFACE: c_uint = 23;
+
+/// `retro_rumble_interface`: o core pede a vibração (efeito 0 = motor forte, 1 = fraco).
+#[repr(C)]
+pub struct retro_rumble_interface {
+    pub set_rumble_state: unsafe extern "C" fn(port: c_uint, effect: c_uint, strength: u16) -> bool,
+}
 
 #[repr(C)]
 pub struct retro_system_info {

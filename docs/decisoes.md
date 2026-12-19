@@ -112,6 +112,12 @@ Registro das decisões tomadas antes do código, para consulta.
   foco direcional próprio.
 - **Cores:** bsnes (SNES), SwanStation (PS1) e Mupen64Plus-Next (N64), GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
   uso comercial; DuckStation, por mudar para uma licença que restringe redistribuição.
+- **Abertura da BIOS do PS2:** o ParaLLEl PS2 pula a abertura (`pcsx2_fastboot`, ligado por
+  padrão); o Arkan deixa assim e oferece "Abertura do PS2" (`ps2_bios_intro`, desligada). No
+  Mac a abertura roda a ~25 fps: o recompilador ARM do core (lrps2, "Phase C.3") só traduz o
+  começo de cada bloco e entrega o resto ao interpretador, e o programa da abertura passa quase
+  todo o tempo nele (amostrado: `intADDIU`, `intLW`, `intBEQ`…). Resolução, realce, texturas,
+  modo de leitura da GPU e clock do EE não mudam nada. O jogo em si fica no caminho traduzido.
 - **RetroAchievements:** via `rcheevos` (MIT, vendorizada em `crates/arkan-cheevos/rcheevos`,
   v12.5.0), com o `rc_client`. Regras conferidas em dezembro de 2026
   ([Hardcore Compliance Requirements](https://docs.retroachievements.org/general/hardcore-compliance-requirements.html)):
@@ -241,3 +247,49 @@ Registro das decisões tomadas antes do código, para consulta.
   caminho limpo é a opção entrar no core oficial; até lá, o script compila o nosso.
   Descartados no caminho: barreiras de textura (desligá-las não mudou nada), compilação de
   shaders (a mesma em cenas leves e pesadas) e falta de memória.
+
+## Progresso, app e vibração
+
+- **Ponto de "Continuar" protegido:** o retrato (`{jogo}.auto.state`) é gravado a cada 5 minutos
+  numa thread separada (a cópia da memória do core leva ~10 ms no PS2; a escrita no disco fica
+  fora do frame) e ao sair. Na primeira gravação de cada sessão o retrato anterior vira
+  `{jogo}.auto.prev.state`: um retrato ruim (o jogo travou, o save caiu num lugar errado) nunca
+  apaga o único ponto bom. O hub troca os dois em "Ponto anterior".
+- **Atalhos no controle:** Select + RB salva e Select + LB carrega o estado (slot do menu). O
+  RB/LB do atalho não vai para o jogo, para não disparar uma ação no meio.
+- **App nativo em vez do Tauri:** `arkan-app` usa tao + wry (as mesmas peças por baixo do Tauri)
+  só para a janela e o WebView, e reaproveita o hub HTTP inteiro: nada da interface muda e a
+  versão no navegador continua funcionando. O jogo segue em outro processo (`arkan-run`, wgpu):
+  pôr o renderizador dentro do WebView custaria a latência e o Vulkan do PS2. Para parecer uma
+  janela só, o app grava a área de conteúdo em `window.json` e o hub passa `--window x,y,w,h`
+  ao runtime, que abre exatamente por cima; o app se esconde ao perder o foco durante o jogo e
+  volta quando o jogo fecha. Aberto pelo app (`ARKAN_APP=1`), o hub sai sozinho se o app sumir,
+  mas só depois que o jogo em andamento fechar.
+- **Vibração:** o core pede pela interface de rumble do libretro (motor forte e fraco; o PS2
+  pede da thread do EE, por isso o estado fica em atômicos, fora do contexto por thread). No
+  Linux e no Windows vai pelo force feedback do gilrs. No macOS o gilrs não tem force feedback
+  (`set_ff_state` vazio), e trocar a leitura dos controles toda pelo SDL só pela vibração não
+  compensava. Então o `rumble.rs` fala direto com o controle pelo HID (`hidapi`, sem
+  exclusividade, para o gilrs e o hub continuarem lendo os botões), com os mesmos relatórios
+  dos drivers HIDAPI do SDL: Switch Pro (liga a vibração com o subcomando 0x48 e manda 0x10 a
+  cada 50 ms enquanto vibra, senão ele para), DualShock 4 (0x05, com a luz junto: os
+  compatíveis só aceitam os dois), DualSense (0x02) e o canal próprio dos GameSir mais novos
+  (0xA2 0x03). O GameSir Nova Lite no modo Android (3537:1041) não vibra: o descritor de
+  gamepad não tem relatório de saída, e o canal 0xFF7A aceita escritas mas não responde nem à
+  consulta de informações (`01 01`), então o receptor não repassa nada nesse modo. No modo
+  Switch ele aparece como Pro Controller. As escritas ficam numa thread própria, a vibração
+  zera ao pausar e ao sair, e `arkan-run --rumble-test` testa sem jogo.
+- **Modo Switch lido pelo próprio Arkan (`arkan-pad`):** o Pro Controller, e o GameSir no modo
+  Switch, manda o estado no relatório 0x30 da Nintendo, mas declara no descritor HID o formato
+  do modo simples (0x3F). O macOS e o gilrs seguem o descritor e leem o contador do relatório
+  como botões: apertos fantasmas o tempo todo. O `arkan-pad` abre o controle pelo HID (sem
+  exclusividade), pede o modo completo (subcomando 0x03 0x30), lê a calibração de fábrica dos
+  analógicos na memória do controle (0x603D e 0x6046, com valores padrão se vierem absurdos) e
+  decodifica botões e analógicos como o driver do SDL, entregando com os nomes do gilrs. O hub
+  e o runtime ignoram os eventos do gilrs para esse controle. Botões pela posição, como nos
+  outros controles: no layout da Nintendo o B (embaixo) é o "South". O GameSir no modo Switch
+  é diferente: manda os botões pelo nome do Xbox impresso neles (o "A" de baixo chega como o A
+  da Nintendo, que fica à direita) e o vertical dos analógicos invertido. Ele é reconhecido
+  porque mantém a interface própria (página 0xFF7A), que o Pro Controller original não tem, e
+  só nele A↔B e X↔Y voltam para a posição e o vertical é desinvertido (medido no Nova Lite). No Linux o driver
+  `hid-nintendo` do kernel já resolve, e o `arkan-pad` não faz nada.

@@ -7,6 +7,7 @@ mod audio;
 mod input;
 mod menu;
 mod overlay;
+mod rumble;
 mod video;
 
 use anyhow::{Context, Result};
@@ -41,6 +42,9 @@ OPÇÕES:
   --option <k=v>      opção do core (repetível), por cima das que o Arkan fixa
   --resume            continua de onde parou (estado gravado sozinho ao sair)
   --options           só lista as opções do core (com o jogo carregado) e sai
+  --window <x,y,w,h>  posição e tamanho da janela, em pontos (o app do Arkan abre o jogo
+                      por cima da própria janela)
+  --rumble-test       só faz o controle vibrar (motor forte, fraco e os dois) e sai
 
 TECLAS:
   setas  direcional     Z  B     X  A     A  Y     S  X
@@ -60,12 +64,37 @@ struct Args {
     list_options: bool,
     resume: bool,
     options: Vec<(String, String)>,
+    window: Option<WindowGeom>,
+}
+
+/// Onde abrir a janela: canto de cima à esquerda e tamanho da área do jogo, em pontos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowGeom {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl std::str::FromStr for WindowGeom {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        let v: Vec<f64> = s.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>()?;
+        match v[..] {
+            [x, y, w, h] if w >= 160.0 && h >= 120.0 => Ok(Self { x, y, w, h }),
+            _ => anyhow::bail!("--window espera x,y,largura,altura, veio {s:?}"),
+        }
+    }
 }
 
 fn parse_args() -> Result<Args> {
     let mut a = pico_args::Arguments::from_env();
     if a.contains(["-h", "--help"]) {
         print!("{HELP}");
+        std::process::exit(0);
+    }
+    if a.contains("--rumble-test") {
+        rumble::test();
         std::process::exit(0);
     }
     let args = Args {
@@ -79,6 +108,7 @@ fn parse_args() -> Result<Args> {
         headless: a.opt_value_from_str("--headless")?,
         list_options: a.contains("--options"),
         resume: a.contains("--resume"),
+        window: a.opt_value_from_str("--window")?,
         options: a
             .values_from_str::<_, String>("--option")?
             .into_iter()
@@ -199,6 +229,8 @@ fn main() -> Result<()> {
         for (k, v) in ps2_quality(video.ps2_enhanced) {
             options.push((k.into(), v.into()));
         }
+        // a abertura da BIOS só aparece sem o Fast Boot do core
+        options.push(("pcsx2_fastboot".into(), (if video.ps2_bios_intro { "disabled" } else { "enabled" }).into()));
         if game.widescreen == Some(true) {
             options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
         }
@@ -248,6 +280,7 @@ fn main() -> Result<()> {
     }
 
     let mut app = App::new(core, stem, dirs, args.data.clone(), video, game);
+    app.window_geom = args.window;
     app.load_sram();
     if args.resume {
         app.resume();
@@ -435,6 +468,8 @@ struct App {
     cheevo_progress: Option<arkan_cheevos::GameProgress>,
     /// Lista de conquistas aberta no menu.
     cheevo_view: Option<menu::CheevoView>,
+    /// `--window`: posição e tamanho pedidos pelo app.
+    window_geom: Option<WindowGeom>,
     /// A camada de interface precisa ser redesenhada.
     dirty: bool,
     /// Frames rodados desde que o jogo abriu.
@@ -455,6 +490,13 @@ struct App {
     restart: bool,
     /// Saves de saída já gravados (o `quit` e o `exiting` podem rodar os dois).
     exit_saved: bool,
+    /// O ponto de "continuar" já foi gravado nesta sessão (o da sessão anterior virou `.prev`).
+    auto_rotated: bool,
+    /// Próximo frame em que o ponto de "continuar" é gravado sozinho.
+    next_autosave: u64,
+    /// Gravação em disco do ponto de "continuar" rodando em segundo plano.
+    autosave_job: Option<std::thread::JoinHandle<()>>,
+    rumble: rumble::Rumble,
     /// Carregar o estado de "continuar" assim que o jogo puder.
     pending_resume: bool,
 }
@@ -462,6 +504,12 @@ struct App {
 const TOAST: Duration = Duration::from_millis(2500);
 /// De quanto em quanto tempo a SRAM é conferida e gravada se mudou (crash não perde o save).
 const SRAM_EVERY: Duration = Duration::from_secs(30);
+/// De quanto em quanto tempo de jogo o ponto de "continuar" é gravado sozinho
+/// (`ARKAN_AUTOSAVE_SECS` muda, para testes).
+fn autosave_every() -> Duration {
+    let secs = std::env::var("ARKAN_AUTOSAVE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    Duration::from_secs(secs)
+}
 
 impl App {
     fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video, game: arkan_library::GameSettings) -> Self {
@@ -513,12 +561,17 @@ impl App {
             game,
             restart: false,
             exit_saved: false,
+            auto_rotated: false,
+            next_autosave: 0,
+            autosave_job: None,
+            rumble: rumble::Rumble::new(),
             pending_resume: false,
             toasts: Default::default(),
             cheevos: None,
             cheevos_rom: None,
             cheevo_progress: None,
             cheevo_view: None,
+            window_geom: None,
         }
     }
 
@@ -553,12 +606,75 @@ impl App {
         self.dirs.saves.join(format!("{}.auto.state", self.stem))
     }
 
+    /// Ponto de "continuar" da sessão anterior (o hub oferece voltar a ele).
+    fn prev_state_path(&self) -> PathBuf {
+        self.dirs.saves.join(format!("{}.auto.prev.state", self.stem))
+    }
+
+    /// Pode gravar o ponto de "continuar"? Não logo no começo (sobrescreveria o ponto
+    /// bom com a tela de abertura) nem antes de carregar o ponto pedido.
+    fn can_save_auto_state(&self) -> bool {
+        self.frames >= min_frames_before_state(&self.core).max(60) && !self.pending_resume
+    }
+
+    /// Na primeira gravação da sessão, o ponto que existia vira `.prev`.
+    fn rotate_auto_state(&mut self) {
+        if std::mem::replace(&mut self.auto_rotated, true) {
+            return;
+        }
+        let (cur, prev) = (self.auto_state_path(), self.prev_state_path());
+        if cur.exists() {
+            if let Err(e) = std::fs::rename(&cur, &prev) {
+                eprintln!("falha ao guardar o ponto anterior: {e}");
+            }
+        }
+    }
+
+    /// Espera a gravação em segundo plano terminar (antes de gravar de novo ou de sair).
+    fn wait_autosave(&mut self) {
+        if let Some(job) = self.autosave_job.take() {
+            let _ = job.join();
+        }
+    }
+
+    /// Ao sair: grava na hora, esperando o disco.
     fn save_auto_state(&mut self) {
-        if self.frames < min_frames_before_state(&self.core).max(60) {
+        self.wait_autosave();
+        if !self.can_save_auto_state() {
             return; // jogo mal começou: não vale sobrescrever o ponto anterior
         }
-        match self.core.save_state().and_then(|s| Ok(arkan_library::write_atomic(&self.auto_state_path(), &s)?)) {
+        let data = match self.core.save_state() {
+            Ok(d) => d,
+            Err(e) => return eprintln!("falha ao gravar o progresso: {e}"),
+        };
+        self.rotate_auto_state();
+        match arkan_library::write_atomic(&self.auto_state_path(), &data) {
             Ok(()) => eprintln!("progresso gravado para continuar depois: {}", self.auto_state_path().display()),
+            Err(e) => eprintln!("falha ao gravar o progresso: {e}"),
+        }
+    }
+
+    /// Durante o jogo: tira o retrato do estado (rápido) e grava no disco em segundo
+    /// plano, para uma queda ou travada não levar a jogatina toda.
+    fn autosave(&mut self) {
+        if self.autosave_job.as_ref().is_some_and(|j| !j.is_finished()) || !self.can_save_auto_state() {
+            return;
+        }
+        self.wait_autosave();
+        let t0 = Instant::now();
+        let data = match self.core.save_state() {
+            Ok(d) => d,
+            Err(e) => return eprintln!("falha ao gravar o progresso: {e}"),
+        };
+        let took = t0.elapsed();
+        self.rotate_auto_state();
+        let path = self.auto_state_path();
+        let job = std::thread::Builder::new().name("autosave".into()).spawn(move || match arkan_library::write_atomic(&path, &data) {
+            Ok(()) => eprintln!("progresso gravado sozinho ({} MB, retrato em {} ms)", data.len() / 1_000_000, took.as_millis()),
+            Err(e) => eprintln!("falha ao gravar o progresso: {e}"),
+        });
+        match job {
+            Ok(j) => self.autosave_job = Some(j),
             Err(e) => eprintln!("falha ao gravar o progresso: {e}"),
         }
     }
@@ -573,8 +689,17 @@ impl App {
         if std::mem::replace(&mut self.exit_saved, true) {
             return;
         }
+        self.set_rumble((0, 0));
+        self.rumble.stop();
         self.save_sram();
         self.save_auto_state();
+    }
+
+    /// Vibração nos controles: pelo HID (GameSir no macOS) e pelo force feedback do gilrs.
+    fn set_rumble(&mut self, s: rumble::Strength) {
+        let s = if self.video.rumble { s } else { (0, 0) };
+        self.rumble.set(s);
+        self.input.rumble(s);
     }
 
     fn save_sram(&mut self) {
@@ -753,6 +878,8 @@ impl App {
         if self.console == Some(Console::Ps2) {
             let v = if self.video.ps2_enhanced { "nítidas (16×)" } else { "originais" };
             items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true });
+            let v = if self.video.ps2_bios_intro { "mostrar" } else { "pular" };
+            items.push(Item { action: Action::Ps2Intro, label: "Abertura do PS2", value: v.into(), enabled: true });
         }
         if let Some(f) = self.console.and_then(|c| self.video.filter(c)) {
             items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true });
@@ -760,6 +887,10 @@ impl App {
         if self.console == Some(Console::Gba) {
             let v = if self.video.gba_color { "como no aparelho" } else { "cruas" };
             items.push(Item { action: Action::GbaColor, label: "Cores", value: v.into(), enabled: true });
+        }
+        if matches!(self.console, Some(Console::Ps1 | Console::Ps2 | Console::N64)) {
+            let v = if self.video.rumble { "ligada" } else { "desligada" };
+            items.push(Item { action: Action::Rumble, label: "Vibração", value: v.into(), enabled: true });
         }
         // trocar reabre o jogo no mesmo ponto: só depois que dá para gravar o estado
         let ready = self.frames > min_frames_before_state(&self.core).max(60) && !self.pending_resume;
@@ -802,6 +933,8 @@ impl App {
         }
         self.menu.open = true;
         self.menu.sel = 0;
+        // pausado não vibra
+        self.set_rumble((0, 0));
         self.input.clear();
         self.toast = None;
         self.dirty = true;
@@ -888,6 +1021,23 @@ impl App {
                 self.save_video();
                 self.dirty = true;
             }
+            Action::Rumble => {
+                self.video.rumble = !self.video.rumble;
+                self.save_video();
+                self.status(if self.video.rumble { "Vibração ligada" } else { "Vibração desligada" });
+                self.dirty = true;
+            }
+            Action::Ps2Intro => {
+                // o core só lê ao ligar: vale da próxima vez que o jogo abrir
+                self.video.ps2_bios_intro = !self.video.ps2_bios_intro;
+                self.save_video();
+                self.status(if self.video.ps2_bios_intro {
+                    "A abertura do PS2 aparece da próxima vez que abrir um jogo"
+                } else {
+                    "Da próxima vez, o jogo abre direto, sem a abertura do PS2"
+                });
+                self.dirty = true;
+            }
             Action::GbaColor => {
                 self.video.gba_color = !self.video.gba_color;
                 self.core.set_option("mgba_color_correction", gba_color(self.video.gba_color));
@@ -916,8 +1066,11 @@ impl App {
     fn menu_nav(&mut self, n: input::Nav, el: &ActiveEventLoop) {
         use input::Nav;
         if !self.menu.open {
-            if n == Nav::Menu {
-                self.open_menu();
+            match n {
+                Nav::Menu => self.open_menu(),
+                Nav::SaveState => self.save_state(),
+                Nav::LoadState => self.load_state(),
+                _ => {}
             }
             return;
         }
@@ -933,7 +1086,8 @@ impl App {
                     self.dirty = true;
                 }
                 Nav::Menu => self.close_menu(),
-                Nav::Ok => {}
+                // atalhos de estado só valem com o jogo rodando
+                Nav::Ok | Nav::SaveState | Nav::LoadState => {}
             }
             return;
         }
@@ -949,6 +1103,7 @@ impl App {
                 self.act(a, el);
             }
             Nav::Back | Nav::Menu => self.close_menu(),
+            Nav::SaveState | Nav::LoadState => {}
         }
     }
 
@@ -1094,6 +1249,12 @@ impl App {
 
     fn step_inner(&mut self) {
         self.frames += 1;
+        if self.next_autosave == 0 {
+            self.next_autosave = self.frames + (autosave_every().as_secs_f64() / self.frame_dt.as_secs_f64()) as u64;
+        } else if self.frames >= self.next_autosave {
+            self.next_autosave = self.frames + (autosave_every().as_secs_f64() / self.frame_dt.as_secs_f64()) as u64;
+            self.autosave();
+        }
         if self.pending_resume && self.frames > min_frames_before_state(&self.core) {
             self.pending_resume = false;
             let res = std::fs::read(self.auto_state_path()).map_err(arkan_libretro::Error::from).and_then(|s| self.core.load_state(&s));
@@ -1104,6 +1265,8 @@ impl App {
         }
         self.core.set_analog(self.input.analog());
         self.core.run_frame(self.input.state());
+        let r = self.core.rumble(0);
+        self.set_rumble(r);
         if let Some(c) = self.cheevos.as_mut() {
             c.frame();
         } else if let Some(rom) = self.cheevos_rom.take() {
@@ -1147,10 +1310,14 @@ impl ApplicationHandler for App {
         let lines = if g.base_height > 300 { g.base_height / 2 } else { g.base_height };
         let h = (lines * self.video.scale) as f64;
         let w = (h * g.aspect() as f64).round();
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title(format!("Arkan · {}", self.stem))
             .with_inner_size(LogicalSize::new(w, h))
             .with_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
+        // aberto pelo app: ocupa o lugar exato da janela do Arkan
+        if let Some(g) = self.window_geom {
+            attrs = attrs.with_position(winit::dpi::LogicalPosition::new(g.x, g.y)).with_inner_size(LogicalSize::new(g.w, g.h));
+        }
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {

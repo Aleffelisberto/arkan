@@ -55,6 +55,25 @@ fn name(b: gilrs::Button) -> Option<&'static str> {
 /// Lê os controles numa thread própria, para sempre. Sem controle (ou sem suporte no
 /// sistema), só registra e sai: a interface continua com teclado e o que o Chrome vir.
 pub fn spawn() {
+    // Pro Controller e modo Switch (macOS): o gilrs decodifica errado, o arkan-pad lê certo
+    arkan_pad::spawn(|e| match e {
+        arkan_pad::Event::Button(b, on) => {
+            if let Some(n) = name(b) {
+                with(|s| if on { s.pressed.insert(n) } else { s.pressed.remove(n) });
+            }
+        }
+        arkan_pad::Event::Axis(gilrs::Axis::LeftStickX, v) => with(|s| s.stick.0 = v),
+        arkan_pad::Event::Axis(gilrs::Axis::LeftStickY, v) => with(|s| s.stick.1 = v),
+        arkan_pad::Event::Axis(..) => {}
+        arkan_pad::Event::Connected(n) => {
+            println!("controle conectado: {n}");
+            with(|s| s.name = Some(n));
+        }
+        arkan_pad::Event::Disconnected => {
+            println!("controle desconectado");
+            with(|s| *s = State::default());
+        }
+    });
     std::thread::spawn(|| {
         let mut g = match gilrs::Gilrs::new() {
             Ok(g) => g,
@@ -63,7 +82,7 @@ pub fn spawn() {
                 return;
             }
         };
-        if let Some((_, gp)) = g.gamepads().next() {
+        if let Some((_, gp)) = g.gamepads().find(|(_, gp)| !arkan_pad::ours(gp.vendor_id(), gp.product_id())) {
             let n = gp.name().to_string();
             println!("controle: {n}");
             with(|s| s.name = Some(n));
@@ -71,6 +90,10 @@ pub fn spawn() {
         loop {
             while let Some(ev) = g.next_event_blocking(Some(Duration::from_millis(500))) {
                 use gilrs::{Axis, EventType};
+                let gp = g.gamepad(ev.id);
+                if arkan_pad::ours(gp.vendor_id(), gp.product_id()) {
+                    continue;
+                }
                 match ev.event {
                     EventType::ButtonPressed(b, _) => {
                         if let Some(n) = name(b) {
@@ -94,7 +117,10 @@ pub fn spawn() {
                     }
                     EventType::Disconnected => {
                         println!("controle desconectado");
-                        let other = g.gamepads().next().map(|(_, gp)| gp.name().to_string());
+                        let other = g
+                            .gamepads()
+                            .find(|(_, gp)| !arkan_pad::ours(gp.vendor_id(), gp.product_id()))
+                            .map(|(_, gp)| gp.name().to_string());
                         with(|s| *s = State { name: other, ..State::default() });
                     }
                     _ => {}
