@@ -256,10 +256,31 @@ pub struct Vulkan {
     queue_lock: AtomicBool,
     pending: Mutex<Pending>,
     pool: vk::CommandPool,
+    readback: Mutex<Readback>,
+    warned_format: AtomicBool,
+}
+
+/// Leitura dos frames em pipeline: a cópia do frame N vai para a GPU e o que sai é o
+/// frame N-1, que já terminou (ou quase). Esperar a cópia do próprio frame N obrigava a
+/// CPU a esperar a GPU desenhar o frame inteiro, e a emulação não andava enquanto isso:
+/// no PS2 isso custava metade do desempenho (65 contra 120 fps no God of War num M1).
+/// O custo é um frame de atraso (16 ms a 60 fps).
+struct Readback {
+    slots: [Slot; SLOTS],
+    /// próximo slot a receber uma cópia
+    cur: usize,
+}
+
+const SLOTS: usize = 2;
+
+struct Slot {
     cmd: vk::CommandBuffer,
     fence: vk::Fence,
-    staging: Mutex<Option<Staging>>,
-    warned_format: AtomicBool,
+    staging: Option<Staging>,
+    /// a cerca foi enviada com uma cópia e ainda não foi esperada
+    fence_pending: bool,
+    /// frame copiado para o buffer e ainda não entregue: (largura, altura, formato)
+    frame: Option<(u32, u32, vk::Format)>,
 }
 
 // Os handles Vulkan são usados de uma thread por vez (fila protegida por `queue_lock`).
@@ -276,6 +297,14 @@ const FORMATS_4BPP: [vk::Format; 7] = [
     vk::Format::A8B8G8R8_SRGB_PACK32,
     vk::Format::A2B10G10R10_UNORM_PACK32,
 ];
+
+/// Tempo total parado esperando a GPU terminar cópias (para o medidor do runtime).
+static GPU_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Quanto tempo o Arkan ficou esperando a GPU desde a última chamada.
+pub fn take_gpu_wait() -> std::time::Duration {
+    std::time::Duration::from_nanos(GPU_WAIT_NS.swap(0, Ordering::Relaxed))
+}
 
 /// Contexto ativo, para o `video_refresh` (que não recebe ponteiro de contexto).
 static ACTIVE: AtomicPtr<Vulkan> = AtomicPtr::new(std::ptr::null_mut());
@@ -368,7 +397,10 @@ impl Vulkan {
             if has_ext(&available, ash::khr::portability_subset::NAME) {
                 exts.push(ash::khr::portability_subset::NAME.as_ptr());
             }
-            create(ctx, raw_instance, gpu, vk::SurfaceKHR::null(), gipa, exts.as_ptr(), exts.len() as c_uint, std::ptr::null(), 0, std::ptr::null())
+            // recursos exigidos: nenhum, mas num ponteiro válido (o RetroArch sempre passa um, e
+            // o paraLLEl-RDP do Mupen64Plus-Next o lê sem conferir: com nulo, o core caía)
+            let features = vk::PhysicalDeviceFeatures::default();
+            create(ctx, raw_instance, gpu, vk::SurfaceKHR::null(), gipa, exts.as_ptr(), exts.len() as c_uint, std::ptr::null(), 0, &features)
         } else {
             false
         };
@@ -405,12 +437,28 @@ impl Vulkan {
                 None,
             )
             .map_err(|e| e.to_string())?;
-        let cmd = device
+        let cmds = device
             .allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default().command_pool(pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1),
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(SLOTS as u32),
             )
-            .map_err(|e| e.to_string())?[0];
-        let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?;
+        let mut fences = Vec::with_capacity(SLOTS);
+        for _ in 0..SLOTS {
+            match device.create_fence(&vk::FenceCreateInfo::default(), None) {
+                Ok(f) => fences.push(f),
+                Err(e) => {
+                    for f in fences {
+                        device.destroy_fence(f, None);
+                    }
+                    device.destroy_command_pool(pool, None);
+                    return Err(e.to_string());
+                }
+            }
+        }
+        let slots: [Slot; SLOTS] = std::array::from_fn(|i| Slot { cmd: cmds[i], fence: fences[i], staging: None, fence_pending: false, frame: None });
 
         let iface = RenderInterface {
             interface_type: ffi::RETRO_HW_RENDER_INTERFACE_VULKAN,
@@ -442,9 +490,7 @@ impl Vulkan {
             queue_lock: AtomicBool::new(false),
             pending: Mutex::new(Pending::default()),
             pool,
-            cmd,
-            fence,
-            staging: Mutex::new(None),
+            readback: Mutex::new(Readback { slots, cur: 0 }),
             warned_format: AtomicBool::new(false),
         });
         vk.iface.handle = &mut *vk as *mut Vulkan as *mut c_void;
@@ -471,12 +517,12 @@ impl Vulkan {
         self.queue_lock.store(false, Ordering::Release);
     }
 
-    unsafe fn staging(&self, size: u64) -> Result<std::sync::MutexGuard<'_, Option<Staging>>, vk::Result> {
-        let mut guard = self.staging.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|s| s.size >= size) {
-            return Ok(guard);
+    /// Garante um buffer de leitura (visível pela CPU) de pelo menos `size` bytes no slot.
+    unsafe fn ensure_staging(&self, slot: &mut Slot, size: u64) -> Result<(), vk::Result> {
+        if slot.staging.as_ref().is_some_and(|s| s.size >= size) {
+            return Ok(());
         }
-        if let Some(old) = guard.take() {
+        if let Some(old) = slot.staging.take() {
             self.device.destroy_buffer(old.buffer, None);
             self.device.free_memory(old.memory, None);
         }
@@ -490,16 +536,33 @@ impl Vulkan {
             (0..mem.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && mem.memory_types[i as usize].property_flags.contains(want))
         };
         let host = vk::MemoryPropertyFlags::HOST_VISIBLE;
-        let index = pick(host | vk::MemoryPropertyFlags::HOST_CACHED | vk::MemoryPropertyFlags::HOST_COHERENT)
+        let Some(index) = pick(host | vk::MemoryPropertyFlags::HOST_CACHED | vk::MemoryPropertyFlags::HOST_COHERENT)
             .or_else(|| pick(host | vk::MemoryPropertyFlags::HOST_COHERENT))
             .or_else(|| pick(host))
-            .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
+        else {
+            self.device.destroy_buffer(buffer, None);
+            return Err(vk::Result::ERROR_FEATURE_NOT_PRESENT);
+        };
         let coherent = mem.memory_types[index as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_COHERENT);
-        let memory = self.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(index), None)?;
-        self.device.bind_buffer_memory(buffer, memory, 0)?;
-        let ptr = self.device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())? as *const u8;
-        *guard = Some(Staging { buffer, memory, size, ptr, coherent });
-        Ok(guard)
+        let memory = match self.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(index), None) {
+            Ok(m) => m,
+            Err(e) => {
+                self.device.destroy_buffer(buffer, None);
+                return Err(e);
+            }
+        };
+        let mapped = self.device.bind_buffer_memory(buffer, memory, 0).and_then(|()| self.device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()));
+        match mapped {
+            Ok(ptr) => {
+                slot.staging = Some(Staging { buffer, memory, size, ptr: ptr as *const u8, coherent });
+                Ok(())
+            }
+            Err(e) => {
+                self.device.destroy_buffer(buffer, None);
+                self.device.free_memory(memory, None);
+                Err(e)
+            }
+        }
     }
 
     /// Copia a imagem apresentada pelo core (`width` x `height`) para `out` em RGBA8.
@@ -537,11 +600,54 @@ impl Vulkan {
         }
     }
 
+    /// Envia a cópia do frame atual e entrega em `out` o frame anterior (já copiado).
     unsafe fn readback_inner(&self, p: &Pending, w: u32, h: u32, out: &mut Frame) -> Result<bool, vk::Result> {
+        let mut rb = self.readback.lock().unwrap_or_else(|e| e.into_inner());
+        let rb = &mut *rb;
+        let cur = rb.cur;
+        let prev = (cur + SLOTS - 1) % SLOTS;
+        // 1. o slot atual guardava um frame mais antigo, já entregue: só espera ele liberar
+        self.wait_slot(&mut rb.slots[cur])?;
+        // 2. manda copiar o frame atual
+        self.submit_copy(&mut rb.slots[cur], p, w, h)?;
+        rb.cur = (cur + 1) % SLOTS;
+        // 3. entrega o frame anterior, que a GPU teve um frame inteiro para terminar
+        let slot = &mut rb.slots[prev];
+        let Some((pw, ph, format)) = slot.frame else { return Ok(false) };
+        self.wait_slot(slot)?;
+        slot.frame = None;
+        let s = slot.staging.as_ref().expect("slot com cópia tem buffer");
+        if !s.coherent {
+            self.device.invalidate_mapped_memory_ranges(&[vk::MappedMemoryRange::default().memory(s.memory).size(vk::WHOLE_SIZE)])?;
+        }
+        let size = pw as usize * ph as usize * 4;
+        convert(format, std::slice::from_raw_parts(s.ptr, size), pw, ph, out);
+        Ok(true)
+    }
+
+    /// Espera a cópia do slot terminar (com prazo: um core que nunca sinaliza não pode
+    /// congelar a janela para sempre).
+    unsafe fn wait_slot(&self, slot: &mut Slot) -> Result<(), vk::Result> {
+        if slot.fence_pending {
+            // em caso de erro a cerca continua pendente: a próxima volta espera de novo
+            let t0 = std::time::Instant::now();
+            let res = self.device.wait_for_fences(&[slot.fence], true, 2_000_000_000);
+            GPU_WAIT_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            res?;
+            slot.fence_pending = false;
+            self.device.reset_fences(&[slot.fence])?;
+        }
+        Ok(())
+    }
+
+    unsafe fn submit_copy(&self, slot: &mut Slot, p: &Pending, w: u32, h: u32) -> Result<(), vk::Result> {
+        // a partir daqui o slot está livre: o que tinha nele já foi entregue (ou fica velho)
+        slot.frame = None;
         let size = w as u64 * h as u64 * 4;
-        let staging = self.staging(size)?;
-        let s = staging.as_ref().expect("staging criado acima");
+        self.ensure_staging(slot, size)?;
+        let buf = slot.staging.as_ref().expect("buffer criado acima").buffer;
         let d = &self.device;
+        let cmd = slot.cmd;
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .base_mip_level(p.mip)
@@ -553,8 +659,8 @@ impl Vulkan {
         let general = p.layout == vk::ImageLayout::GENERAL;
         let copy_layout = if general { vk::ImageLayout::GENERAL } else { vk::ImageLayout::TRANSFER_SRC_OPTIMAL };
 
-        d.reset_command_buffer(self.cmd, vk::CommandBufferResetFlags::empty())?;
-        d.begin_command_buffer(self.cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+        d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
+        d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
         let to_src = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
@@ -564,15 +670,7 @@ impl Vulkan {
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .image(p.image)
             .subresource_range(range);
-        d.cmd_pipeline_barrier(
-            self.cmd,
-            vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::PipelineStageFlags::TRANSFER,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &[to_src],
-        );
+        d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[to_src]);
         let region = vk::BufferImageCopy::default()
             .image_subresource(
                 vk::ImageSubresourceLayers::default()
@@ -582,7 +680,7 @@ impl Vulkan {
                     .layer_count(1),
             )
             .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
-        d.cmd_copy_image_to_buffer(self.cmd, p.image, copy_layout, s.buffer, &[region]);
+        d.cmd_copy_image_to_buffer(cmd, p.image, copy_layout, buf, &[region]);
         let restore = vk::ImageMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::TRANSFER_READ)
             .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
@@ -597,10 +695,10 @@ impl Vulkan {
             .dst_access_mask(vk::AccessFlags::HOST_READ)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .buffer(s.buffer)
+            .buffer(buf)
             .size(vk::WHOLE_SIZE);
         d.cmd_pipeline_barrier(
-            self.cmd,
+            cmd,
             vk::PipelineStageFlags::TRANSFER,
             vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::HOST,
             vk::DependencyFlags::empty(),
@@ -608,53 +706,45 @@ impl Vulkan {
             &[host],
             &[restore],
         );
-        d.end_command_buffer(self.cmd)?;
+        d.end_command_buffer(cmd)?;
 
         let mut cmds = p.cmds.clone();
-        cmds.push(self.cmd);
+        cmds.push(cmd);
         // Com set_command_buffers, a spec diz que o frontend não espera semáforo nenhum.
         let wait: &[vk::Semaphore] = if p.cmds.is_empty() { &p.wait } else { &[] };
         let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; wait.len()];
         let signal: Vec<vk::Semaphore> = (p.signal != vk::Semaphore::null()).then_some(p.signal).into_iter().collect();
-        let submit = vk::SubmitInfo::default()
-            .wait_semaphores(wait)
-            .wait_dst_stage_mask(&stages)
-            .command_buffers(&cmds)
-            .signal_semaphores(&signal);
+        let submit = vk::SubmitInfo::default().wait_semaphores(wait).wait_dst_stage_mask(&stages).command_buffers(&cmds).signal_semaphores(&signal);
         self.lock();
-        let res = d.queue_submit(self.queue, &[submit], self.fence);
+        let res = d.queue_submit(self.queue, &[submit], slot.fence);
         self.unlock();
         res?;
-        // Prazo finito: um core que nunca sinaliza não pode congelar a janela para sempre.
-        d.wait_for_fences(&[self.fence], true, 2_000_000_000)?;
-        d.reset_fences(&[self.fence])?;
-        if !s.coherent {
-            d.invalidate_mapped_memory_ranges(&[vk::MappedMemoryRange::default().memory(s.memory).size(vk::WHOLE_SIZE)])?;
-        }
+        slot.fence_pending = true;
+        slot.frame = Some((w, h, p.format));
+        Ok(())
+    }
+}
 
-        let src = std::slice::from_raw_parts(s.ptr, size as usize);
-        out.width = w;
-        out.height = h;
-        out.rgba.resize(size as usize, 0);
-        match p.format {
-            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => {
-                for (o, i) in out.rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    o.copy_from_slice(&[i[2], i[1], i[0], 255]);
-                }
-            }
-            vk::Format::A2B10G10R10_UNORM_PACK32 => {
-                for (o, i) in out.rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    let v = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
-                    o.copy_from_slice(&[(v >> 2) as u8, (v >> 12) as u8, (v >> 22) as u8, 255]);
-                }
-            }
-            _ => {
-                for (o, i) in out.rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    o.copy_from_slice(&[i[0], i[1], i[2], 255]);
-                }
-            }
+/// Converte os pixels lidos da GPU para RGBA8.
+fn convert(format: vk::Format, src: &[u8], w: u32, h: u32, out: &mut Frame) {
+    out.width = w;
+    out.height = h;
+    out.rgba.resize(src.len(), 0);
+    let px = |o: &mut [u8], f: &dyn Fn(u32) -> u32| {
+        for (o, i) in o.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            let v = u32::from_le_bytes([i[0], i[1], i[2], i[3]]);
+            o.copy_from_slice(&f(v).to_le_bytes());
         }
-        Ok(true)
+    };
+    match format {
+        // BGRA → RGBA: troca os canais 0 e 2
+        vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => {
+            px(&mut out.rgba, &|v| (v & 0x0000_ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16) | 0xff00_0000)
+        }
+        vk::Format::A2B10G10R10_UNORM_PACK32 => {
+            px(&mut out.rgba, &|v| ((v >> 2) & 0xff) | (((v >> 12) & 0xff) << 8) | (((v >> 22) & 0xff) << 16) | 0xff00_0000)
+        }
+        _ => px(&mut out.rgba, &|v| v | 0xff00_0000),
     }
 }
 
@@ -664,11 +754,14 @@ impl Drop for Vulkan {
         let _ = ACTIVE.compare_exchange(me, std::ptr::null_mut(), Ordering::AcqRel, Ordering::Relaxed);
         unsafe {
             let _ = self.device.device_wait_idle();
-            if let Some(s) = self.staging.get_mut().ok().and_then(Option::take) {
-                self.device.destroy_buffer(s.buffer, None);
-                self.device.free_memory(s.memory, None);
+            let rb = self.readback.get_mut().unwrap_or_else(|e| e.into_inner());
+            for slot in &mut rb.slots {
+                if let Some(s) = slot.staging.take() {
+                    self.device.destroy_buffer(s.buffer, None);
+                    self.device.free_memory(s.memory, None);
+                }
+                self.device.destroy_fence(slot.fence, None);
             }
-            self.device.destroy_fence(self.fence, None);
             self.device.destroy_command_pool(self.pool, None);
             if let Some(f) = self.destroy_device {
                 f();

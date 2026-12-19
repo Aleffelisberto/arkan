@@ -195,3 +195,7 @@ svg{display:block}
 /* "Começar do início" no cartão de progresso */
 .card .fresh{margin-top:auto;align-self:flex-start}
 .playing .btns{margin-top:18px}
+
+/* ajustes por jogo no cartão de progresso */
+.chk.set{border-radius:6px;padding:2px 6px;margin:-2px -6px;width:calc(100% + 12px)}
+.chk.set:focus{box-shadow:0 0 0 2px #fff;outline:none}

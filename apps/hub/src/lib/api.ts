@@ -19,6 +19,9 @@ export interface Game {
   has_state: boolean
   /** há um estado gravado ao sair: dá para continuar de onde parou */
   has_resume: boolean
+  /** ajustes só deste jogo; null segue o geral */
+  /** `resolution`: múltiplo da nativa (passos em State.resolution_steps); widescreen só no PS2 */
+  settings: { resolution: number | null; widescreen: boolean | null }
 }
 
 export type Controls = { keyboard: Record<string, string>; gamepad: Record<string, string> }
@@ -48,6 +51,8 @@ export interface State {
   version: string
   ra: { username: string; score: number } | null
   cores: Record<Console, boolean>
+  /** resoluções internas de cada console que tem o ajuste (as mesmas do menu do jogo) */
+  resolution_steps: Partial<Record<Console, number[]>>
   /** jogos que apareceram sozinhos nas pastas; avisar quando seq muda */
   added: { seq: number; titles: string[] }
   ps1_bios: string | null
@@ -62,7 +67,20 @@ export interface Video {
   scale: number
   /** resolução interna do PS2: 1 (nativa), 2, 4 ou 8 */
   ps2_resolution: number
+  /** resolução interna do PS1: 1 (nativa, software) a 5; acima de 1 desenha pela GPU */
+  ps1_resolution: number
+  /** resolução interna do N64: 1 (nativa, software), 2 ou 4; acima de 1 desenha pela GPU */
+  n64_resolution: number
+  /** consoles 3D: redimensiona com bicúbico nítido em vez de repetir o pixel */
+  sharp_3d: boolean
+  /** como o SNES e o GBA chegam à tela; crt só no SNES, lcd só no GBA */
+  snes_filter: Filter2d
+  gba_filter: Filter2d
+  /** GBA: cores da tela do aparelho (mGBA) */
+  gba_color: boolean
 }
+
+export type Filter2d = 'pixel' | 'smooth' | 'crt' | 'lcd'
 
 export interface Suggestion {
   path: string
@@ -74,16 +92,35 @@ export interface Suggestion {
 
 // Token desta execução do hub: vem embutido no index.html e vai em todo POST, para que
 // outros sites abertos no navegador não consigam mandar comandos ao hub.
-const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content ?? ''
+let TOKEN = document.querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content ?? ''
+
+// O hub gera um token novo a cada execução: se ele reiniciou com a janela aberta, a página
+// busca o index.html de novo (mesma origem) para pegar o token atual.
+async function renewToken(): Promise<boolean> {
+  try {
+    const html = await (await fetch('/', { cache: 'no-store' })).text()
+    const t = new DOMParser().parseFromString(html, 'text/html').querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content
+    if (!t || t === TOKEN) return false
+    TOKEN = t
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function send(path: string, body?: unknown): Promise<Response> {
+  return fetch(path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Arkan-Token': TOKEN },
+    body: JSON.stringify(body),
+  })
+}
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
   let r: Response
   try {
-    r = await fetch(path, body === undefined ? {} : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Arkan-Token': TOKEN },
-      body: JSON.stringify(body),
-    })
+    r = await send(path, body)
+    if (r.status === 403 && body !== undefined && (await renewToken())) r = await send(path, body)
   } catch {
     throw new Error('o hub não está respondendo')
   }
@@ -109,6 +146,7 @@ export const api = {
   raLogout: () => call<State>('/api/ra/logout', {}),
   launch: (id: string, resume = false) => call<State>('/api/launch', { id, resume }),
   stop: () => call<State>('/api/stop', {}),
+  setGame: (id: string, s: { resolution?: number | null; widescreen?: boolean | null }) => call<State>('/api/game', { id, ...s }),
   setControls: (c: Controls | { reset: true }) => call<State>('/api/controls', c),
   setSync: (path: string | null) => call<State>('/api/sync', { path }),
   syncNow: () => call<State>('/api/sync/now', {}),

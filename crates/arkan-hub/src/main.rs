@@ -146,6 +146,7 @@ impl Hub {
             .map(|g| {
                 let st = self.stats.get(&g.id).cloned().unwrap_or_default();
                 let stem = Self::save_stem(g);
+                let gs = arkan_library::GameSettings::load(&self.data, &stem);
                 serde_json::json!({
                     "id": g.id,
                     "title": g.title,
@@ -163,11 +164,19 @@ impl Hub {
                     "has_state": saves.join(format!("{stem}.state1")).exists(),
                     // "Continuar de onde parou": estado gravado sozinho ao sair do jogo
                     "has_resume": saves.join(format!("{stem}.auto.state")).exists(),
+                    // ajustes só deste jogo; null segue o geral
+                    "settings": {"resolution": gs.resolution, "widescreen": gs.widescreen},
                 })
             })
             .collect();
         let cores: serde_json::Map<String, serde_json::Value> =
             ALL_CONSOLES.iter().map(|c| (console_key(*c).to_string(), core_path(&self.data, *c).exists().into())).collect();
+        // passos de resolução de cada console que tem o ajuste (a tela percorre os mesmos do menu do jogo)
+        let resolution_steps: serde_json::Map<String, serde_json::Value> = ALL_CONSOLES
+            .iter()
+            .map(|c| (console_key(*c).to_string(), arkan_library::game_settings::resolution_steps(*c).into()))
+            .filter(|(_, v): &(String, serde_json::Value)| v.as_array().is_some_and(|a| !a.is_empty()))
+            .collect();
         serde_json::json!({
             "folders": self.config.folders,
             "games": games,
@@ -175,6 +184,7 @@ impl Hub {
             "launching": self.launching,
             "core_ready": core_path(&self.data, Console::Snes).exists(),
             "cores": cores,
+            "resolution_steps": resolution_steps,
             "ps1_bios": ps1_bios(&self.data),
             "ps2_bios": ps2_bios(&self.data),
             "vulkan": vulkan_ready(),
@@ -343,13 +353,13 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
 // ---------------------------------------------------------------------------
 
 /// Emulador (core libretro) de cada console: bsnes no SNES, SwanStation no PS1,
-/// ParaLLEl N64 (com o RDP angrylion, em software) no N64, mGBA no GBA e
+/// Mupen64Plus-Next (angrylion na nativa, paraLLEl-RDP acima) no N64, mGBA no GBA e
 /// ParaLLEl PS2 (PCSX2, pela GPU com Vulkan) no PS2.
 fn core_name(c: Console) -> &'static str {
     match c {
         Console::Snes => "bsnes",
         Console::Ps1 => "swanstation",
-        Console::N64 => "parallel_n64",
+        Console::N64 => "mupen64plus_next",
         Console::Gba => "mgba",
         Console::Ps2 => "pcsx2",
     }
@@ -527,6 +537,8 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
         // Traz os saves de outro computador antes de abrir.
         sync_now(hub);
         let mut cmd = Command::new(&bin);
+        // o runtime sabe que foi aberto pelo hub: para reabrir o jogo, sai com EXIT_RESTART
+        cmd.env("ARKAN_HUB", "1");
         cmd.arg("--core").arg(&core).arg("--rom").arg(&game.path).arg("--data").arg(&data);
         if resume {
             cmd.arg("--resume");
@@ -558,6 +570,7 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
             }
             std::thread::sleep(Duration::from_millis(250));
         };
+        let restart = matches!(&status, Ok(s) if s.code() == Some(EXIT_RESTART));
         {
             let mut h = lock(&hub);
             if h.playing.as_ref().is_some_and(|p| p.id == id) {
@@ -568,16 +581,27 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
                 h.save();
             }
             match status {
-                Ok(s) if !s.success() && s.code().is_some() => h.set_error(format!("o jogo fechou com erro ({s})")),
+                Ok(s) if !s.success() && s.code().is_some() && s.code() != Some(EXIT_RESTART) => h.set_error(format!("o jogo fechou com erro ({s})")),
                 Err(e) => h.set_error(format!("o jogo fechou com erro: {e}")),
                 _ => {}
             }
+        }
+        // O jogo pediu para reabrir (ex.: trocou a resolução do PS2 no menu): continua do
+        // ponto que acabou de gravar.
+        if restart {
+            if let Err(e) = launch(&hub, &id, true) {
+                lock(&hub).set_error(format!("não foi possível reabrir o jogo: {e:#}"));
+            }
+            return;
         }
         // Leva os saves novos para a pasta de sincronização.
         sync_now(&hub);
     });
     Ok(())
 }
+
+/// Saída do `arkan-run` pedindo para reabrir o jogo continuando do ponto gravado.
+const EXIT_RESTART: i32 = 75;
 
 /// "Forçar fechar": mata o processo do jogo (para quando o emulador trava). O que não foi
 /// salvo desde o último save do jogo se perde.
@@ -789,17 +813,50 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             if let Some(x) = b["scale"].as_u64() {
                 v.scale = (x as u32).clamp(1, 8);
             }
-            if let Some(x) = b["ps2_resolution"].as_u64() {
-                v.ps2_resolution = match x {
-                    8 => 8,
-                    4 => 4,
-                    2 => 2,
-                    _ => 1,
-                };
+            if let Some(x) = b["sharp_3d"].as_bool() {
+                v.sharp_3d = x;
+            }
+            // {"ps1_resolution" | "ps2_resolution" | "n64_resolution": n}: no passo que o core aceita
+            for (key, c) in [("ps2_resolution", Console::Ps2), ("ps1_resolution", Console::Ps1), ("n64_resolution", Console::N64)] {
+                if let Some(x) = b[key].as_u64() {
+                    v.set_resolution(c, x.min(16) as u32);
+                }
+            }
+            // {"snes_filter" | "gba_filter": "pixel" | "smooth" | "crt" | "lcd"}: só os que servem no console
+            for (key, c) in [("snes_filter", Console::Snes), ("gba_filter", Console::Gba)] {
+                if let Some(f) = b.get(key).and_then(|x| serde_json::from_value::<arkan_library::Filter2d>(x.clone()).ok()) {
+                    v.set_filter(c, f);
+                }
+            }
+            if let Some(x) = b["gba_color"].as_bool() {
+                v.gba_color = x;
             }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
                 Err(e) => err(format!("não foi possível gravar os ajustes: {e}")),
+            }
+        }
+        (Method::Post, "/api/game") => {
+            // {"id", "resolution": n|null, "widescreen": bool|null}: só os campos enviados mudam
+            let b = body_json(&mut req);
+            let h = lock(hub);
+            match h.games.iter().find(|g| Some(g.id.as_str()) == b["id"].as_str()) {
+                None => err("jogo não encontrado"),
+                Some(g) => {
+                    let stem = Hub::save_stem(g);
+                    let mut gs = arkan_library::GameSettings::load(&h.data, &stem);
+                    if let Some(v) = b.get("resolution") {
+                        let c = g.console;
+                        gs.resolution = v.as_u64().map(|r| arkan_library::game_settings::normalize_resolution(c, r.min(16) as u32));
+                    }
+                    if let Some(v) = b.get("widescreen") {
+                        gs.widescreen = v.as_bool();
+                    }
+                    match gs.save(&h.data, &stem) {
+                        Ok(()) => json(h.state_json(), 200),
+                        Err(e) => err(format!("não foi possível gravar o ajuste do jogo: {e}")),
+                    }
+                }
             }
         }
         (Method::Post, "/api/controls") => {

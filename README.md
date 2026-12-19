@@ -45,10 +45,11 @@ cargo build --release -p arkan-run -p arkan-hub   # no Linux sem libasound/libud
 ```
 
 Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). Os emuladores
-(bsnes no SNES, SwanStation no PS1, ParaLLEl PS2 no PS2, ParaLLEl N64 no N64, mGBA no GBA) são baixados do buildbot do libretro no primeiro jogo de cada
+(bsnes no SNES, SwanStation no PS1, ParaLLEl PS2 no PS2, Mupen64Plus-Next no N64, mGBA no GBA) são baixados do buildbot do libretro no primeiro jogo de cada
 console. Para PS1, deixe a BIOS (ex.: `SCPH1001.BIN`) numa das pastas: o Arkan copia para a pasta de dados.
 O mesmo vale para a BIOS do PS2 (o `.bin` de 4 MB). O PS2 renderiza pela GPU com Vulkan: no macOS,
-rode `scripts/macos-vulkan.sh` uma vez (instala o MoltenVK pelo Homebrew e o deixa onde o core procura). As capas vêm do libretro-thumbnails.
+rode `scripts/macos-vulkan.sh` uma vez (instala o MoltenVK pelo Homebrew e o deixa onde o core procura). No Mac, rode também `scripts/build-ps2-core.sh`: compila o core de PS2 com um ajuste que tira as
+quedas de fps do MoltenVK em efeitos como as orbs do God of War (veja `docs/decisoes.md`). As capas vêm do libretro-thumbnails.
 Os dados ficam em `~/.local/share/arkan` (Linux) ou `~/Library/Application Support/arkan` (macOS).
 
 Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB). No
@@ -63,8 +64,19 @@ O que o hub faz além de abrir jogos:
   sincronizada (Dropbox, iCloud Drive, Syncthing). Leva saves, save states e memory cards do
   PS2; ao abrir o hub e antes e depois de cada jogo, fica o arquivo mais novo e o outro vai para
   `sync-backup/`.
-- **Resolução do PS2** (nativa, 2×, 4×, 8×) em Ajustes › Vídeo.
+- **Resolução do PS2** (nativa, 2×, 4×, 8×) em Ajustes › Vídeo, e **por jogo** no cartão do
+  jogo ou no menu durante o jogo (Esc › Resolução). O core só aplica a resolução ao carregar,
+  então trocar no menu grava o ponto e reabre o jogo exatamente ali. O mesmo vale para o
+  patch de widescreen 16:9 (quando a base do core tem um para o jogo). Os ajustes de cada jogo
+  ficam em `games/<jogo>.json`, que também aceita opções do core (`"options": {...}`).
 - **Forçar fechar** um jogo travado, na tela "Jogando".
+- **Resolução interna** no PS1 (até 5×, com PGXP), N64 (2× e 4×) e PS2 (até 4×), no geral
+  ou por jogo, em Ajustes › Vídeo, na capa do jogo ou no menu do jogo.
+- **Imagem nítida nos consoles 3D** (PS1, N64, PS2): bicúbico com realce de borda em vez de
+  repetir pixels, em Ajustes › Vídeo ou no menu do jogo.
+- **Filtros do SNES e do GBA**: suave (pixels nítidos e todos do mesmo tamanho, o padrão),
+  TV de tubo no SNES, tela LCD no GBA, ou o pixel cru. No GBA, as cores podem imitar a tela
+  do aparelho (ligado por padrão).
 - **Capas guardadas no disco** (`covers/`): a biblioteca abre sem internet.
 
 O servidor só escuta em 127.0.0.1 e só aceita comandos da própria página (origem do hub e um
@@ -129,6 +141,10 @@ Os botões acima são o padrão; dá para trocar no hub (Ajustes › Controles),
 arkan-run --core cores/bsnes_libretro.dylib --probe
 arkan-run --core cores/bsnes_libretro.dylib --rom arkan-test.sfc --headless 120
 ```
+
+`--options` lista as opções do core com os valores aceitos (com `--rom`, as do jogo).
+`ARKAN_FPS=1` imprime a cada 5 s quantos frames foram emulados e desenhados e quanto tempo
+cada um levou. `--headless <n> --resume` mede a partir do ponto em que você parou.
 
 O modo `--headless` roda sem janela, testa salvar e carregar estado e grava o último frame
 em `arkan-data/saves/<jogo>.ppm`. É o que a CI roda em macOS e Linux.

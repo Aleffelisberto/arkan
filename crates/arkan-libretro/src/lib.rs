@@ -202,13 +202,50 @@ fn with_ctx<R>(f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
 struct Options {
     set: Vec<(CString, CString)>,
     defaults: Vec<(CString, CString)>,
+    /// Definições completas (descrição e valores aceitos), para menus e diagnóstico.
+    defs: Vec<OptionDef>,
+    /// Valores trocados durante o jogo: o core pode ter guardado o ponteiro antigo até a
+    /// próxima leitura, então as CStrings antigas ficam vivas até o core ser descarregado.
+    old: Vec<CString>,
 }
 
-static OPTIONS: std::sync::Mutex<Options> = std::sync::Mutex::new(Options { set: Vec::new(), defaults: Vec::new() });
+static OPTIONS: std::sync::Mutex<Options> =
+    std::sync::Mutex::new(Options { set: Vec::new(), defaults: Vec::new(), defs: Vec::new(), old: Vec::new() });
 
-fn set_defaults(defaults: Vec<(CString, CString)>) -> bool {
-    OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).defaults = defaults;
+/// Alguma opção mudou desde a última vez que o core perguntou (`GET_VARIABLE_UPDATE`).
+static OPTIONS_UPDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Uma opção declarada pelo core.
+#[derive(Clone, Debug, Default)]
+pub struct OptionDef {
+    pub key: String,
+    pub desc: String,
+    pub info: String,
+    /// (valor, rótulo); o rótulo é vazio quando o core não deu um
+    pub values: Vec<(String, String)>,
+    pub default: String,
+}
+
+fn set_defaults(defaults: Vec<(CString, CString)>, defs: Vec<OptionDef>) -> bool {
+    let mut o = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let old = std::mem::replace(&mut o.defaults, defaults);
+    o.old.extend(old.into_iter().map(|(_, v)| v));
+    o.defs = defs;
     true
+}
+
+unsafe fn cstr(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+unsafe fn option_def(key: *const c_char, desc: *const c_char, info: *const c_char, values: &[ffi::retro_core_option_value], default: *const c_char) -> OptionDef {
+    let values: Vec<(String, String)> = values.iter().take_while(|v| !v.value.is_null()).map(|v| (cstr(v.value), cstr(v.label))).collect();
+    let default = if default.is_null() { values.first().map(|v| v.0.clone()).unwrap_or_default() } else { cstr(default) };
+    OptionDef { key: cstr(key), desc: cstr(desc), info: cstr(info), values, default }
 }
 
 /// Quantos cores estão carregados no processo (para distinguir "outra thread" de "nenhum core").
@@ -280,7 +317,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             if data.is_null() {
                 return false;
             }
-            *(data as *mut bool) = false;
+            *(data as *mut bool) = OPTIONS_UPDATED.swap(false, std::sync::atomic::Ordering::AcqRel);
             true
         }
         ENV_SET_SYSTEM_AV_INFO => {
@@ -366,19 +403,23 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         ENV_SET_VARIABLES => {
             // "Descrição; padrão|outro|..." — o padrão é o primeiro valor
             let mut defaults = Vec::new();
+            let mut defs = Vec::new();
             let mut v = data as *const retro_variable;
             while !v.is_null() && !(*v).key.is_null() {
                 if !(*v).value.is_null() {
                     let text = CStr::from_ptr((*v).value).to_string_lossy();
-                    if let Some(first) = text.split_once("; ").and_then(|(_, vals)| vals.split('|').next()) {
-                        if let Ok(val) = CString::new(first) {
+                    if let Some((desc, vals)) = text.split_once("; ") {
+                        let values: Vec<(String, String)> = vals.split('|').map(|x| (x.to_string(), String::new())).collect();
+                        if let Some(Ok(val)) = values.first().map(|f| CString::new(f.0.as_str())) {
                             defaults.push((CStr::from_ptr((*v).key).to_owned(), val));
                         }
+                        let default = values.first().map(|f| f.0.clone()).unwrap_or_default();
+                        defs.push(OptionDef { key: cstr((*v).key), desc: desc.to_string(), info: String::new(), values, default });
                     }
                 }
                 v = v.add(1);
             }
-            set_defaults(defaults)
+            set_defaults(defaults, defs)
         }
         ENV_SET_CORE_OPTIONS => !data.is_null() && set_defaults_v1(data as *const retro_core_option_definition),
         ENV_SET_CORE_OPTIONS_INTL => {
@@ -437,6 +478,27 @@ unsafe extern "C" fn arkan_log_line(level: c_uint, msg: *const c_char) {
     eprint!("[core {tag}] {}", CStr::from_ptr(msg).to_string_lossy());
 }
 
+/// Chama uma função do core sem argumentos protegendo os registradores que ela deveria
+/// preservar e às vezes não preserva. No arm64, d8–d15 são "callee-saved" (o chamado devolve
+/// como recebeu), e o Rust deixa constantes neles entre uma volta e outra de um laço. O
+/// recompilador do Mupen64Plus-Next os usa sem restaurar: depois de um quadro, uma constante
+/// virava zero (uma divisão por 1e9 dava infinito). Declarados como sobrescritos aqui, o
+/// compilador os salva e restaura em volta da chamada.
+#[cfg(target_arch = "aarch64")]
+unsafe fn call_guarded(f: unsafe extern "C" fn()) {
+    std::arch::asm!(
+        "blr {f}",
+        f = in(reg) f,
+        clobber_abi("C"),
+        out("d8") _, out("d9") _, out("d10") _, out("d11") _,
+        out("d12") _, out("d13") _, out("d14") _, out("d15") _,
+    );
+}
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn call_guarded(f: unsafe extern "C" fn()) {
+    f()
+}
+
 unsafe extern "C" fn hw_current_framebuffer() -> usize {
     0
 }
@@ -453,11 +515,13 @@ unsafe fn option_default(key: *const c_char, values: &[ffi::retro_core_option_va
 
 unsafe fn set_defaults_v1(mut d: *const ffi::retro_core_option_definition) -> bool {
     let mut defaults = Vec::new();
+    let mut defs = Vec::new();
     while !d.is_null() && !(*d).key.is_null() {
         defaults.extend(option_default((*d).key, &(*d).values, (*d).default_value));
+        defs.push(option_def((*d).key, (*d).desc, (*d).info, &(*d).values, (*d).default_value));
         d = d.add(1);
     }
-    set_defaults(defaults)
+    set_defaults(defaults, defs)
 }
 
 unsafe fn set_defaults_v2(opts: *const ffi::retro_core_options_v2) -> bool {
@@ -466,11 +530,13 @@ unsafe fn set_defaults_v2(opts: *const ffi::retro_core_options_v2) -> bool {
     }
     let mut d = (*opts).definitions;
     let mut defaults = Vec::new();
+    let mut defs = Vec::new();
     while !d.is_null() && !(*d).key.is_null() {
         defaults.extend(option_default((*d).key, &(*d).values, (*d).default_value));
+        defs.push(option_def((*d).key, (*d).desc, (*d).info, &(*d).values, (*d).default_value));
         d = d.add(1);
     }
-    set_defaults(defaults)
+    set_defaults(defaults, defs)
 }
 
 unsafe extern "C" fn video_refresh(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
@@ -664,6 +730,7 @@ fn install_ctx(dirs: &Dirs) -> Result<()> {
         return Err(Error::Busy);
     }
     *OPTIONS.lock().unwrap_or_else(|e| e.into_inner()) = Options::default();
+    OPTIONS_UPDATED.store(false, std::sync::atomic::Ordering::Release);
     std::fs::create_dir_all(&dirs.system)?;
     std::fs::create_dir_all(&dirs.saves)?;
     let ctx = Ctx {
@@ -836,6 +903,32 @@ impl Core {
         with_ctx(|c| c.memory_maps.clone()).unwrap_or_default()
     }
 
+    /// Opções que o core declarou, com descrição e valores aceitos.
+    pub fn option_defs(&self) -> Vec<OptionDef> {
+        OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).defs.clone()
+    }
+
+    /// Valor atual de uma opção (o que o Arkan fixou ou o padrão do core).
+    pub fn option(&self, key: &str) -> Option<String> {
+        let o = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        o.set.iter().chain(o.defaults.iter()).find(|(k, _)| k.to_bytes() == key.as_bytes()).map(|(_, v)| v.to_string_lossy().into_owned())
+    }
+
+    /// Troca uma opção com o jogo rodando; o core vê a mudança no próximo
+    /// `GET_VARIABLE_UPDATE` (normalmente no frame seguinte).
+    pub fn set_option(&mut self, key: &str, value: &str) {
+        let (Ok(k), Ok(v)) = (CString::new(key), CString::new(value)) else { return };
+        let mut o = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        match o.set.iter().position(|(ok, _)| *ok == k) {
+            Some(i) => {
+                let old = std::mem::replace(&mut o.set[i].1, v);
+                o.old.push(old);
+            }
+            None => o.set.push((k, v)),
+        }
+        OPTIONS_UPDATED.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// O core renderiza pela GPU (contexto Vulkan do Arkan)?
     pub fn hardware_rendered(&self) -> bool {
         self.hw.is_some()
@@ -853,7 +946,7 @@ impl Core {
 
     pub fn run_frame(&mut self, input: [u16; 2]) {
         with_ctx(|c| c.input = input);
-        unsafe { (self.api.run)() };
+        unsafe { call_guarded(self.api.run) };
         if let Some((av, g)) = with_ctx(|c| (c.av_update.take(), c.geometry_update.take())) {
             if let Some(av) = av {
                 self.timing_changed |= av.timing.fps != self.av.timing.fps || av.timing.sample_rate != self.av.timing.sample_rate;

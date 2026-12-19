@@ -9,6 +9,8 @@
 
 mod disc;
 pub mod controls;
+pub mod game_settings;
+pub use game_settings::GameSettings;
 
 use serde::Serialize;
 use std::fs::File;
@@ -665,6 +667,20 @@ mod tests {
         let v = Video { ps2_resolution: 3, ..Video::default() };
         v.save(&dir).unwrap();
         assert_eq!(Video::load(&dir).ps2_resolution, 2);
+        let mut v = Video::default();
+        assert!(v.set_resolution(Console::Ps1, 9));
+        assert_eq!(v.resolution(Console::Ps1), 5);
+        assert!(!v.set_resolution(Console::Snes, 2));
+        assert!(v.set_filter(Console::Snes, Filter2d::Crt));
+        assert!(!v.set_filter(Console::Gba, Filter2d::Crt));
+        assert!(!v.set_filter(Console::Ps1, Filter2d::Pixel));
+        assert_eq!(v.filter(Console::Snes), Some(Filter2d::Crt));
+        assert_eq!(v.filter(Console::Ps2), None);
+        v.save(&dir).unwrap();
+        assert_eq!(Video::load(&dir).snes_filter, Filter2d::Crt);
+        // filtro que não serve no console vale como o padrão
+        std::fs::write(Video::path(&dir), br#"{"gba_filter": "crt", "scale": 4}"#).unwrap();
+        assert_eq!(Video::load(&dir).filter(Console::Gba), Some(Filter2d::Smooth));
         std::fs::write(Video::path(&dir), br#"{"scale": 2}"#).unwrap();
         assert_eq!(Video::load(&dir), Video { scale: 2, ..Video::default() });
         std::fs::remove_dir_all(&dir).unwrap();
@@ -686,11 +702,73 @@ pub struct Video {
     pub scale: u32,
     /// Resolução interna do PS2, em múltiplos da nativa: 1, 2, 4 ou 8.
     pub ps2_resolution: u32,
+    /// Resolução interna do PS1 (1 a 5×). Acima de 1×, o PS1 desenha pela GPU (Vulkan) com
+    /// correção de geometria (PGXP); em 1×, pelo renderizador por software, o mais fiel.
+    pub ps1_resolution: u32,
+    /// Resolução interna do N64 (1, 2 ou 4×). Acima de 1×, o RDP desenha pela GPU
+    /// (paraLLEl-RDP, Vulkan); em 1×, pelo Angrylion, por software.
+    pub n64_resolution: u32,
+    /// Consoles 3D (PS1, N64, PS2): redimensiona com bicúbico nítido em vez de repetir o
+    /// pixel. Os 2D (SNES, GBA) ficam sempre com o pixel cru.
+    pub sharp_3d: bool,
+    /// Filtro do SNES: pixel cru, suave ou TV de tubo.
+    pub snes_filter: Filter2d,
+    /// Filtro do GBA: pixel cru, suave ou tela LCD.
+    pub gba_filter: Filter2d,
+    /// GBA: cores como na tela do aparelho (menos saturadas e mais escuras que as do jogo
+    /// cru, que foram pensadas para ela). Opção do mGBA.
+    pub gba_color: bool,
 }
 
 impl Default for Video {
     fn default() -> Self {
-        Self { scanlines: false, fullscreen: false, scale: 3, ps2_resolution: 1 }
+        Self {
+            scanlines: false,
+            fullscreen: false,
+            scale: 3,
+            ps2_resolution: 1,
+            ps1_resolution: 1,
+            n64_resolution: 1,
+            sharp_3d: true,
+            snes_filter: Filter2d::Smooth,
+            gba_filter: Filter2d::Smooth,
+            gba_color: true,
+        }
+    }
+}
+
+/// Como os consoles 2D (SNES, GBA) chegam à tela.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Filter2d {
+    /// O pixel mais próximo: em escalas quebradas, uns pixels saem maiores que outros.
+    Pixel,
+    /// Pixels nítidos e todos do mesmo tamanho: só a borda entre dois pixels é suavizada.
+    #[default]
+    Smooth,
+    /// TV de tubo: linhas de varredura que engrossam no claro e máscara de fósforo.
+    Crt,
+    /// Tela LCD de portátil: a grade fina entre os pixels.
+    Lcd,
+}
+
+impl Filter2d {
+    /// Filtros que fazem sentido no console, na ordem do menu.
+    pub fn choices(c: Console) -> &'static [Filter2d] {
+        match c {
+            Console::Snes => &[Filter2d::Smooth, Filter2d::Crt, Filter2d::Pixel],
+            Console::Gba => &[Filter2d::Smooth, Filter2d::Lcd, Filter2d::Pixel],
+            _ => &[],
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter2d::Pixel => "pixel cru",
+            Filter2d::Smooth => "suave",
+            Filter2d::Crt => "TV de tubo",
+            Filter2d::Lcd => "tela LCD",
+        }
     }
 }
 
@@ -706,11 +784,58 @@ impl Video {
             .map(|mut v| {
                 v.scale = v.scale.clamp(1, 8);
                 // só potências de 2 (o que o core aceita); arredonda para baixo, que pesa menos
-                let r = v.ps2_resolution.clamp(1, 8);
-                v.ps2_resolution = 1 << (31 - r.leading_zeros());
+                v.ps2_resolution = game_settings::normalize_resolution(Console::Ps2, v.ps2_resolution);
+                v.ps1_resolution = game_settings::normalize_resolution(Console::Ps1, v.ps1_resolution);
+                v.n64_resolution = game_settings::normalize_resolution(Console::N64, v.n64_resolution);
                 v
             })
             .unwrap_or_default()
+    }
+
+    /// Resolução interna geral do console (1 nos que não têm o ajuste).
+    pub fn resolution(&self, c: Console) -> u32 {
+        match c {
+            Console::Ps2 => self.ps2_resolution,
+            Console::Ps1 => self.ps1_resolution,
+            Console::N64 => self.n64_resolution,
+            _ => 1,
+        }
+    }
+
+    /// Troca a resolução geral do console, já no passo válido; false se ele não tem o ajuste.
+    pub fn set_resolution(&mut self, c: Console, r: u32) -> bool {
+        let r = game_settings::normalize_resolution(c, r);
+        match c {
+            Console::Ps2 => self.ps2_resolution = r,
+            Console::Ps1 => self.ps1_resolution = r,
+            Console::N64 => self.n64_resolution = r,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Filtro 2D em uso no console (`None` nos que não têm o ajuste).
+    pub fn filter(&self, c: Console) -> Option<Filter2d> {
+        let f = match c {
+            Console::Snes => self.snes_filter,
+            Console::Gba => self.gba_filter,
+            _ => return None,
+        };
+        // um filtro de outro console (CRT no GBA) vale como o padrão
+        Some(if Filter2d::choices(c).contains(&f) { f } else { Filter2d::default() })
+    }
+
+    /// Troca o filtro do console; false se ele não tem o ajuste ou o filtro não serve nele.
+    pub fn set_filter(&mut self, c: Console, f: Filter2d) -> bool {
+        if !Filter2d::choices(c).contains(&f) {
+            return false;
+        }
+        match c {
+            Console::Snes => self.snes_filter = f,
+            Console::Gba => self.gba_filter = f,
+            _ => return false,
+        }
+        true
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {

@@ -6,6 +6,33 @@ use arkan_libretro::Frame;
 use std::sync::Arc;
 use winit::window::Window;
 
+/// Como o frame do core é esticado até a janela (ver `blit.wgsl`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// o texel mais próximo
+    Pixel,
+    /// bicúbico com realce (consoles 3D)
+    Sharp,
+    /// pixels iguais com a borda suavizada (2D)
+    Smooth,
+    /// TV de tubo
+    Crt,
+    /// tela LCD de portátil
+    Lcd,
+}
+
+impl Filter {
+    fn mode(self) -> f32 {
+        match self {
+            Filter::Pixel => 0.0,
+            Filter::Sharp => 1.0,
+            Filter::Smooth => 2.0,
+            Filter::Crt => 3.0,
+            Filter::Lcd => 4.0,
+        }
+    }
+}
+
 struct FrameTexture {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
@@ -158,7 +185,7 @@ impl Renderer {
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -261,7 +288,8 @@ impl Renderer {
         (((ww - w) / 2.0).floor(), ((wh - h) / 2.0).floor(), w.floor(), h.floor())
     }
 
-    pub fn render(&mut self, scanlines: bool) -> Result<()> {
+    /// Desenha o último frame, esticado com `filter`.
+    pub fn render(&mut self, scanlines: bool, filter: Filter) -> Result<()> {
         let output = match self.surface.get_current_texture() {
             Ok(o) => o,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -274,7 +302,9 @@ impl Renderer {
         let view = output.texture.create_view(&Default::default());
 
         if let Some(t) = &self.frame {
-            let p = [if scanlines { 1.0f32 } else { 0.0 }, t.height as f32, 0.0, 0.0];
+            let (_, _, w, h) = self.viewport();
+            let linear = if self.config.format.is_srgb() { 1.0 } else { 0.0 };
+            let p = [if scanlines { 1.0f32 } else { 0.0 }, t.height as f32, filter.mode(), 0.75, w, h, linear, 0.0];
             let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
             self.queue.write_buffer(&self.params, 0, &bytes);
         }

@@ -39,17 +39,30 @@ Registro das decisões tomadas antes do código, para consulta.
   não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
 - **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
   hub e pelo runtime.
-- **PS1:** SwanStation com o renderizador por software (opção `swanstation_GPU_Renderer`),
-  porque o Arkan ainda não dá contexto de GPU aos cores. Discos em `.zip` (cue + bin) são
+- **PS1:** SwanStation. Na resolução nativa usa o renderizador por software; acima dela,
+  o Vulkan (pelo contexto de GPU do Arkan) com escala interna e PGXP (corrige a geometria
+  tremida e a textura torta dos jogos 3D). Jogos 2D não ganham nada com a escala. Discos em `.zip` (cue + bin) são
   identificados pelo CRC32 da maior faixa, lido do cabeçalho do zip (igual ao Redump), e
   extraídos para `cache/<nome do zip>/` ao abrir. A BIOS (scph*.bin de 512 KB) é copiada das
   pastas do usuário para `system/`; o SwanStation escolhe a certa pelo conteúdo.
-- **N64:** ParaLLEl N64 com o RDP angrylion e o RSP cxd4, os dois em software, pelo mesmo
-  motivo do PS1. O Mupen64Plus-Next quebrou (core dumped) com esses plugins. O id é o CRC32
+- **N64:** Mupen64Plus-Next. Na nativa, RDP angrylion em software; em 2× e 4×, o
+  paraLLEl-RDP (Vulkan) com upscaling (4× é pesado no M1). O build do ParaLLEl N64 para Mac
+  não traz o paraLLEl-RDP, por isso a troca. O "core dumped" antigo do Mupen era do Arkan:
+  passava `required_features` nulo ao `create_device` do core, e o recompilador do Mupen
+  estraga os registradores d8–d15 (que o ABI manda preservar), então o Arkan chama
+  `retro_run` por um trampolim que os salva. Saves e estados do ParaLLEl N64 podem não
+  abrir no Mupen. O id é o CRC32
   na ordem .z64 (a do No-Intro), convertendo .v64 e .n64. Nomes do GoodN64 ("(U) (V1.2) [!]")
   viram nomes No-Intro ("(USA) (Rev 2)") para achar a capa. A janela usa ~240 linhas como
   base da escala, porque o core declara 480.
-- **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna).
+- **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna). Cores corrigidas para a tela do
+  aparelho por padrão (`mgba_color_correction=GBA`): os jogos foram pintados para uma tela
+  escura e sem isso saem estourados num monitor.
+- **Filtros 2D (SNES, GBA):** num shader só (`blit.wgsl`), sem a cadeia de shaders do
+  RetroArch. O padrão é o "sharp bilinear", que deixa todos os pixels do mesmo tamanho em
+  escala quebrada (tela cheia) sem borrar. TV de tubo só no SNES (feixe gaussiano que
+  engrossa no claro mais máscara de abertura, que some em janela pequena para não virar
+  moiré) e grade de LCD só no GBA.
 - **PS2:** ParaLLEl PS2 (fork do PCSX2) com o renderizador Vulkan. É o único core que
   recebe a GPU: o Arkan cria a instância e o device Vulkan (aceitando a negociação v1/v2 do
   libretro), entrega a `retro_hw_render_interface_vulkan` e copia cada frame de volta para
@@ -79,7 +92,7 @@ Registro das decisões tomadas antes do código, para consulta.
 - **Controle:** lido no Rust (gilrs) e repassado à interface, porque o suporte a gamepad
   nas webviews (WebKitGTK principalmente) é instável. A interface tem um gerenciador de
   foco direcional próprio.
-- **Cores:** bsnes (SNES), SwanStation (PS1) e ParaLLEl N64, GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
+- **Cores:** bsnes (SNES), SwanStation (PS1) e Mupen64Plus-Next (N64), GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
   uso comercial; DuckStation, por mudar para uma licença que restringe redistribuição.
 - **RetroAchievements:** via `rcheevos` (MIT, vendorizada em `crates/arkan-cheevos/rcheevos`,
   v12.5.0), com o `rc_client`. Regras conferidas em dezembro de 2026
@@ -135,3 +148,50 @@ Registro das decisões tomadas antes do código, para consulta.
 - **Pendente:** apresentar o quadro Vulkan direto na wgpu (hoje o quadro do PS2 volta para a
   CPU a cada frame, o que custa alguns fps em 4× e 8×) e o app Tauri com o MoltenVK em
   `Contents/Frameworks`.
+
+## PS2: desempenho e ajustes por jogo
+
+- **Leitura do quadro em pipeline:** o core desenha pela GPU (Vulkan) e o Arkan copia o quadro
+  para a CPU e manda para a janela (wgpu). Esperar a cópia do próprio frame obrigava a CPU a
+  esperar a GPU desenhar o frame inteiro, sem emular nada nesse tempo. Agora a cópia do frame N
+  vai para a fila e sai o N-1 (dois buffers): no God of War num M1, a gameplay foi de 65 para
+  ~117 fps sem janela (60 cravados na janela, inclusive em 4×). Custa um frame de atraso.
+- **paraLLEl-GS** (o renderizador próprio do core) roda a metade da velocidade no M1: fica o
+  renderizador Vulkan do PCSX2.
+- **Compatibilidade por jogo** fica com o core: ele traz a base do PCSX2 (GameIndex) e aplica
+  sozinho as correções de cada jogo pelo serial. O Arkan não repete isso.
+- **Ajustes por jogo** (`games/<jogo>.json`): resolução, widescreen e opções extras, por cima
+  dos gerais. A resolução interna só vale ao carregar o core, então o menu do jogo grava o
+  estado e sai com o código 75; o hub reabre o jogo com `--resume`. Sem o hub, o runtime se
+  reabre sozinho (`exec` no Unix). Reabrir pelo hub evita o `exec` de um app de janela no
+  macOS, que perdia a política de processo interativo ("Task policy set failed").
+- **4× no M1 é demais para os efeitos:** em cenas comuns fica em 15 ms por frame (limite
+  16,7); com efeitos de tela cheia (as orbs do God of War) a GPU passa de 100 ms por frame.
+  Em 2× fica em 9,5 ms sem frames lentos. Para aproximar de 1080p sem o custo, os consoles 3D
+  são esticados com um bicúbico nítido com anti-halo (a ideia do FSR) em vez de "nearest",
+  que em escala quebrada (896 → 1080 linhas) deixa os pixels desiguais.
+- **Desenhar logo depois de emular**, e não por `request_redraw`: o macOS juntava pedidos e
+  a tela mostrava 20–30 fps com o jogo andando a 60. A espera pela tela (vsync) é ociosa: é a
+  folga que sobra no frame.
+- **Ainda pesado:** os primeiros segundos depois de abrir ou continuar (boot e compilação de
+  shaders) caem para 15–20 fps.
+- **Travadas pontuais do core:** de vez em quando o core leva 50–100 ms em um frame só (uma
+  ou duas vezes por minuto no God of War). A espera pela GPU nesses frames é zero, então o
+  custo está no próprio emulador (recompilação do EE/VU, imprevisível de fora). O frontend
+  não corre mais atrás delas: um atraso de até 3 frames é recuperado, e acima disso o
+  relógio só reinicia. Antes, cada travada virava ~10 frames acelerados logo depois.
+  `ARKAN_FPS=1` registra cada uma ("engasgo: frame N levou X ms").
+- **As orbs do God of War (core próprio no macOS):** com orbs na tela o jogo caía para ~40 fps,
+  esperando a GPU, e nada mudava: nem resolução 1×, nem as opções de vídeo, nem os ajustes do
+  MoltenVK. Instrumentando o core: cada lote de orbs (~100 triângulos) lê a tela que ele mesmo
+  desenha, e o "auto flush" desse core o desenha em até 64 rodadas, atualizando uma cópia da
+  tela antes de cada uma. Cada atualização fecha e reabre o render pass: ~900 por quadro, e no
+  MoltenVK cada um tem um custo fixo (por isso a resolução não mudava nada). Desenhando o lote
+  de uma vez a partir de uma cópia só (como o PCSX2 sem auto flush), a cena vai a ~90 fps e os
+  quadros medidos saem idênticos pixel a pixel. `patches/ps2/autoflush-runs.patch` cria a opção
+  `pcsx2_autoflush_runs` no core (libretro/ps2, versão fixada em `scripts/build-ps2-core.sh`), e
+  o Arkan a desliga só nos jogos de `game_settings::builtin_options` (hoje, God of War): em
+  outros jogos a precisão pode importar. O core do buildbot não tem a opção e a ignora. O
+  caminho limpo é a opção entrar no core oficial; até lá, o script compila o nosso.
+  Descartados no caminho: barreiras de textura (desligá-las não mudou nada), compilação de
+  shaders (a mesma em cenas leves e pesadas) e falta de memória.

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, ago, playtime, type Game, type State, type Suggestion, type Video } from './lib/api'
+  import { api, ago, playtime, type Console, type Filter2d, type Game, type State, type Suggestion, type Video } from './lib/api'
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
@@ -305,6 +305,35 @@
   async function setVideo(v: Partial<Video>) {
     snd('ok')
     await act(() => api.setVideo(v))
+  }
+
+  // resolução por jogo, nos consoles que têm o ajuste: geral → 1× → 2× → … → geral
+  const resSteps = (c: Console) => st?.resolution_steps?.[c] ?? []
+  const resLabel = (r: number) => (r === 1 ? 'nativa' : `${r}×`)
+  const resGeneral = (c: Console) =>
+    (c === 'PS2' ? st?.video.ps2_resolution : c === 'PS1' ? st?.video.ps1_resolution : c === 'N64' ? st?.video.n64_resolution : 1) ?? 1
+  async function cycleRes(g: Game) {
+    snd('ok')
+    const steps = resSteps(g.console)
+    const cur = g.settings.resolution
+    const next = cur == null ? steps[0] : (steps.find((s) => s > cur) ?? null)
+    await act(() => api.setGame(g.id, { resolution: next }))
+  }
+  // resolução geral de um console, na tela de ajustes
+  function nextGeneral(c: Console) {
+    const steps = resSteps(c)
+    return steps.find((s) => s > resGeneral(c)) ?? 1
+  }
+  // filtros dos consoles 2D, na ordem do menu do jogo
+  const SNES_FILTERS: Filter2d[] = ['smooth', 'crt', 'pixel']
+  const GBA_FILTERS: Filter2d[] = ['smooth', 'lcd', 'pixel']
+  const FILTER_LABEL: Record<Filter2d, string> = { pixel: 'pixel cru', smooth: 'suave', crt: 'TV de tubo', lcd: 'tela LCD' }
+  function nextFilter(list: Filter2d[], cur: Filter2d | undefined) {
+    return list[(list.indexOf(cur ?? 'smooth') + 1) % list.length]
+  }
+  async function toggleWide(g: Game) {
+    snd('ok')
+    await act(() => api.setGame(g.id, { widescreen: g.settings.widescreen ? null : true }))
   }
 
   async function setSync(path: string | null) {
@@ -688,14 +717,31 @@
               <h3>Tempo de jogo</h3>
               <div class="big">{playtime(selGame.seconds).big}<small>{playtime(selGame.seconds).unit}</small></div>
               <div class="sub">{ago(selGame.last)}</div>
+              {#if selGame.has_resume}
+                <!-- "Continuar" volta ao ponto gravado ao sair; aqui ignora esse ponto -->
+                <button class="btn sm fresh" data-f onclick={() => launch(selGame!, false)}>Começar do início</button>
+              {/if}
             </div>
             <div class="card">
               <h3>Progresso</h3>
-              <div class="chk"><span>Save do jogo</span><span class:ok={selGame.has_save}>{selGame.has_save ? 'salvo' : '—'}</span></div>
+              {#if selGame.console !== 'PS2'}
+                <!-- no PS2 o save do jogo fica no memory card, não num .srm -->
+                <div class="chk"><span>Save do jogo</span><span class:ok={selGame.has_save}>{selGame.has_save ? 'salvo' : '—'}</span></div>
+              {/if}
               <div class="chk"><span>Save state</span><span class:ok={selGame.has_state}>{selGame.has_state ? 'slot 1' : '—'}</span></div>
-              {#if selGame.has_resume}
-                <button class="btn sm fresh" data-f onclick={() => launch(selGame!, false)}>Começar do início</button>
-              {:else}
+              {#if resSteps(selGame.console).length}
+                <button class="chk set" data-f onclick={() => cycleRes(selGame!)}>
+                  <span>Resolução</span>
+                  <span class:ok={selGame.settings.resolution != null}>{selGame.settings.resolution != null ? `${resLabel(selGame.settings.resolution)} neste jogo` : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
+                </button>
+              {/if}
+              {#if selGame.console === 'PS2'}
+                <button class="chk set" data-f onclick={() => toggleWide(selGame!)}>
+                  <span>Widescreen 16:9</span>
+                  <span class:ok={!!selGame.settings.widescreen}>{selGame.settings.widescreen ? 'ligado' : 'desligado'}</span>
+                </button>
+              {/if}
+              {#if !resSteps(selGame.console).length}
                 <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
               {/if}
             </div>
@@ -844,11 +890,33 @@
             <button class="opt" data-f onclick={() => setVideo({ scale: (st?.video.scale ?? 3) >= 5 ? 2 : (st?.video.scale ?? 3) + 1 })}>
               <div><b>Tamanho da janela</b>em múltiplos da resolução original · 256×224 no SNES</div><span class="val">{st?.video.scale ?? 3}×</span>
             </button>
-            <button class="opt" data-f onclick={() => setVideo({ ps2_resolution: ({ 1: 2, 2: 4, 4: 8, 8: 1 } as Record<number, number>)[st?.video.ps2_resolution ?? 1] ?? 1 })}>
-              <div><b>Resolução do PS2</b>desenha os jogos de PS2 em mais pixels pela GPU · 2× costuma rodar liso; 4× e 8× pedem uma GPU forte</div>
-              <span class="val">{(st?.video.ps2_resolution ?? 1) === 1 ? 'nativa' : `${st?.video.ps2_resolution}×`}</span>
+            <button class="opt" data-f onclick={() => setVideo({ sharp_3d: !st?.video.sharp_3d })}>
+              <div><b>Imagem nítida nos consoles 3D</b>PS1, N64 e PS2 esticados com bicúbico e realce de borda, sem pixels desiguais</div><span class="tg" class:on={st?.video.sharp_3d}></span>
             </button>
-            <p class="snote">Scanlines e tela cheia também mudam pelo menu do jogo (Esc), e o que você mudar lá fica salvo aqui. A resolução do PS2 vale a partir do próximo jogo aberto.</p>
+            <button class="opt" data-f onclick={() => setVideo({ snes_filter: nextFilter(SNES_FILTERS, st?.video.snes_filter) })}>
+              <div><b>Filtro do SNES</b>suave: pixels nítidos e do mesmo tamanho · TV de tubo: linhas de varredura e brilho de fósforo</div>
+              <span class="val">{FILTER_LABEL[st?.video.snes_filter ?? 'smooth']}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ gba_filter: nextFilter(GBA_FILTERS, st?.video.gba_filter) })}>
+              <div><b>Filtro do GBA</b>suave: pixels nítidos e do mesmo tamanho · tela LCD: a grade fina entre os pixels</div>
+              <span class="val">{FILTER_LABEL[st?.video.gba_filter ?? 'smooth']}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ gba_color: !st?.video.gba_color })}>
+              <div><b>Cores do GBA como no aparelho</b>os jogos foram pintados para a tela escura do GBA; sem isso as cores saem estouradas</div><span class="tg" class:on={st?.video.gba_color}></span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ ps1_resolution: nextGeneral('PS1') })}>
+              <div><b>Resolução do PS1</b>acima da nativa, desenha pela GPU e corrige os polígonos tremendo · 3× é 720p, 5× passa de 1080p · jogos 2D quase não mudam</div>
+              <span class="val">{resLabel(resGeneral('PS1'))}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ n64_resolution: nextGeneral('N64') })}>
+              <div><b>Resolução do N64</b>acima da nativa, desenha pela GPU · 2× é 480p e roda liso; 4× é pesado</div>
+              <span class="val">{resLabel(resGeneral('N64'))}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ ps2_resolution: nextGeneral('PS2') })}>
+              <div><b>Resolução do PS2</b>desenha os jogos de PS2 em mais pixels pela GPU · 2× costuma rodar liso; 4× pede uma GPU forte</div>
+              <span class="val">{resLabel(resGeneral('PS2'))}</span>
+            </button>
+            <p class="snote">Scanlines e tela cheia também mudam pelo menu do jogo (Esc), e o que você mudar lá fica salvo aqui. A resolução vale a partir do próximo jogo aberto; cada jogo também pode ter a sua (no card do jogo ou no menu dele).</p>
           {:else if cat === 'Sincronização'}
             <h2>Sincronização de saves</h2>
             {#if st?.sync.dir}
@@ -895,7 +963,7 @@
             <div class="opt ro"><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>N64</b>emulador ParaLLEl N64 (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
+            <div class="opt ro"><div><b>N64</b>emulador Mupen64Plus-Next (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></div>
             <div class="opt ro"><div><b>BIOS do PS2</b>copiada das suas pastas de jogos (arquivo .bin de 4 MB)</div><span class="val" class:okv={!!st?.ps2_bios} class:dimv={!st?.ps2_bios}>{st?.ps2_bios ?? 'não encontrada'}</span></div>
