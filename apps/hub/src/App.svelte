@@ -4,7 +4,8 @@
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
-  import { snd, sfxOn, setSfx } from './lib/sound'
+  import { snd, sfxOn, setSfx, audioCtx } from './lib/sound'
+  import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
 
   type Scr = 'home' | 'lib' | 'add' | 'set'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
@@ -35,6 +36,8 @@
   let clock = $state('')
   let scale = $state(1)
   let sound = $state(sfxOn())
+  let music = $state(musicOn())
+  let hidden = $state(document.hidden)
 
   // tela "ajustes"
   const CATS = ['Biblioteca', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
@@ -428,6 +431,12 @@
   }
   let pathEl = $state<HTMLInputElement | null>(null)
 
+  function toggleMusic() {
+    music = !music
+    setMusic(music)
+    snd('ok')
+  }
+
   function toggleSound() {
     sound = !sound
     setSfx(sound)
@@ -571,7 +580,22 @@
     refocus()
   })
 
+  // música de fundo: some enquanto um jogo está aberto ou a janela está escondida
+  $effect(() => {
+    if (music && !isPlaying && !hidden) startMusic()
+    else stopMusic(isPlaying ? 1 : 2)
+  })
+
   onMount(() => {
+    const onVis = () => (hidden = document.hidden)
+    document.addEventListener('visibilitychange', onVis)
+    // sem a flag de autoplay (navegador comum), o áudio só pode começar depois de um gesto
+    const unlock = () => {
+      const c = audioCtx()
+      if (c?.state === 'suspended') void c.resume()
+    }
+    addEventListener('keydown', unlock, { capture: true })
+    addEventListener('pointerdown', unlock, { capture: true })
     const fit = () => (scale = Math.min(innerWidth / 1280, innerHeight / 720))
     fit()
     addEventListener('resize', fit)
@@ -594,6 +618,9 @@
     return () => {
       removeEventListener('resize', fit)
       clearInterval(ci)
+      document.removeEventListener('visibilitychange', onVis)
+      removeEventListener('keydown', unlock, { capture: true })
+      removeEventListener('pointerdown', unlock, { capture: true })
     }
   })
 
@@ -933,6 +960,9 @@
             <p class="snote">Escolha uma pasta que já é sincronizada entre seus computadores (Dropbox, iCloud Drive, Google Drive, Syncthing). O Arkan copia para lá os saves, save states e memory cards do PS2, e traz de lá os mais novos. Se o mesmo save mudou nos dois computadores, fica o mais recente e o outro vai para <span class="mono">sync-backup</span> na pasta de dados.</p>
           {:else if cat === 'Som'}
             <h2>Som</h2>
+            <button class="opt" data-f onclick={toggleMusic}>
+              <div><b>Música de fundo</b>uma melodia calma, composta na hora, enquanto você escolhe o jogo · some quando o jogo abre</div><span class="tg" class:on={music}></span>
+            </button>
             <button class="opt" data-f onclick={toggleSound}>
               <div><b>Efeitos sonoros do hub</b>sons ao navegar, abrir e voltar</div><span class="tg" class:on={sound}></span>
             </button>

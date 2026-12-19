@@ -1,0 +1,18 @@
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/vulkan/device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/vulkan/device.cpp
+index b56bc2b..5df3165 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/vulkan/device.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/vulkan/device.cpp
+@@ -779,6 +779,13 @@ void Device::init_workarounds()
+ 	// TODO: Use VK_KHR_portability_subset to determine this.
+ 	workarounds.emulate_event_as_pipeline_barrier = true;
+ 	LOGW("Emulating events as pipeline barriers on Metal emulation.\n");
++	// MoltenVK advertises VK_EXT_pipeline_creation_cache_control but ignores
++	// FAIL_ON_PIPELINE_COMPILE_REQUIRED: every "non-blocking" pipeline lookup becomes a
++	// full Metal compile on the render thread (50-150 ms stalls). Treat it as broken so
++	// specialized pipelines are compiled on the async worker and the generic path is
++	// used meanwhile.
++	workarounds.broken_pipeline_cache_control = true;
++	LOGW("Disabling pipeline cache control on Metal emulation.\n");
+ #else
+ 	if (gpu_props.vendorID == VENDOR_ID_ARM)
+ 	{

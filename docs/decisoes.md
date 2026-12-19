@@ -51,7 +51,14 @@ Registro das decisões tomadas antes do código, para consulta.
   passava `required_features` nulo ao `create_device` do core, e o recompilador do Mupen
   estraga os registradores d8–d15 (que o ABI manda preservar), então o Arkan chama
   `retro_run` por um trampolim que os salva. Saves e estados do ParaLLEl N64 podem não
-  abrir no Mupen. O id é o CRC32
+  abrir no Mupen. No Mac, o paraLLEl-RDP travava 50 a 1000 ms a cada efeito novo (a cena do
+  cavalo no título do Zelda, ~20 vezes): ele compila os shaders especializados em segundo
+  plano e pergunta se já estão prontos com `FAIL_ON_PIPELINE_COMPILE_REQUIRED`, que o
+  MoltenVK aceita e ignora, compilando na hora. O cache de shaders do macOS é compartilhado
+  e pequeno, então isso voltava a cada sessão. O ubershader resolve, mas a 2× com janela
+  cai para ~45 fps. `scripts/build-n64-core.sh` compila o core com
+  `patches/n64/moltenvk-async-pipelines.patch`, que marca a flag como quebrada no Metal
+  (como o core já faz na NVIDIA): com o cache frio, de 20 travadas para 0, e 78 → 105 fps. O id é o CRC32
   na ordem .z64 (a do No-Intro), convertendo .v64 e .n64. Nomes do GoodN64 ("(U) (V1.2) [!]")
   viram nomes No-Intro ("(USA) (Rev 2)") para achar a capa. A janela usa ~240 linhas como
   base da escala, porque o core declara 480.

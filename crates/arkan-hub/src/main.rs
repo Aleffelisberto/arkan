@@ -992,6 +992,8 @@ fn open_ui(url: &str, data: &Path) {
         let ok = Command::new(b)
             .arg(format!("--app={url}"))
             .arg("--window-size=1280,760")
+            // a música de fundo do hub começa sozinha, sem esperar um clique (é um app local)
+            .arg("--autoplay-policy=no-user-gesture-required")
             .arg(format!("--user-data-dir={}", profile.display()))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

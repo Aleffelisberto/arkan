@@ -25,29 +25,55 @@ pub fn get(data: &Path, repo: &str, kind: &str, name: &str) -> Option<Vec<u8>> {
     }
     let file = cache_file(data, repo, kind, name);
     if let Ok(b) = std::fs::read(&file) {
-        return Some(b);
+        if is_png(&b) {
+            return Some(b);
+        }
+        // cache de uma versão antiga do Arkan, que guardava o texto do symlink
+        let _ = std::fs::remove_file(&file);
     }
     let missing = file.with_extension("missing");
     if std::fs::metadata(&missing).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < MISSING_TTL) {
         return None;
     }
-    let url = format!("https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{kind}/{}.png", encode(name));
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(20)).build();
-    match agent.get(&url).call() {
-        Ok(resp) => {
-            let mut buf = Vec::new();
-            use std::io::Read;
-            resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut buf).ok()?;
-            let _ = arkan_library::write_atomic(&file, &buf);
-            Some(buf)
+    // O libretro-thumbnails usa symlinks do git para capas iguais ("(USA) (Rev 2)" aponta
+    // para "(USA)"), e o GitHub entrega o texto do link no lugar da imagem: segue o link.
+    let mut target = name.to_string();
+    for _ in 0..3 {
+        let url = format!("https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{kind}/{}.png", encode(&target));
+        match agent.get(&url).call() {
+            Ok(resp) => {
+                let mut buf = Vec::new();
+                use std::io::Read;
+                resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+                if is_png(&buf) {
+                    let _ = arkan_library::write_atomic(&file, &buf);
+                    return Some(buf);
+                }
+                match symlink_target(&buf) {
+                    Some(t) => target = t,
+                    None => break,
+                }
+            }
+            Err(ureq::Error::Status(404, _)) => break,
+            // sem internet ou GitHub fora: não marca como inexistente
+            Err(_) => return None,
         }
-        Err(ureq::Error::Status(404, _)) => {
-            let _ = arkan_library::write_atomic(&missing, b"");
-            None
-        }
-        // sem internet ou GitHub fora: não marca como inexistente
-        Err(_) => None,
     }
+    let _ = arkan_library::write_atomic(&missing, b"");
+    None
+}
+
+fn is_png(b: &[u8]) -> bool {
+    b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// Nome da imagem para onde um symlink do repositório aponta (na mesma pasta), sem a
+/// extensão. Só aceita um nome simples: nada de subir de pasta.
+fn symlink_target(b: &[u8]) -> Option<String> {
+    let t = std::str::from_utf8(b).ok()?.trim();
+    let stem = t.strip_suffix(".png")?;
+    (b.len() < 400 && !stem.is_empty() && !t.contains('/') && !t.contains('\\') && !t.contains('\n')).then(|| stem.to_string())
 }
 
 /// Nome de arquivo derivado de um hash: o nome do jogo nunca vira caminho no disco.
@@ -108,6 +134,15 @@ pub fn query_param(url: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_only_plain_symlinks() {
+        assert_eq!(symlink_target(b"Legend of Zelda, The - Ocarina of Time (USA).png").as_deref(), Some("Legend of Zelda, The - Ocarina of Time (USA)"));
+        assert_eq!(symlink_target(b"../../etc/x.png"), None);
+        assert_eq!(symlink_target(b"sem extensao"), None);
+        assert!(is_png(b"\x89PNG\r\n\x1a\nresto"));
+        assert!(!is_png(b"Legend.png"));
+    }
 
     #[test]
     fn query() {

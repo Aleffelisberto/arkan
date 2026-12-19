@@ -49,7 +49,8 @@ Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). Os 
 console. Para PS1, deixe a BIOS (ex.: `SCPH1001.BIN`) numa das pastas: o Arkan copia para a pasta de dados.
 O mesmo vale para a BIOS do PS2 (o `.bin` de 4 MB). O PS2 renderiza pela GPU com Vulkan: no macOS,
 rode `scripts/macos-vulkan.sh` uma vez (instala o MoltenVK pelo Homebrew e o deixa onde o core procura). No Mac, rode também `scripts/build-ps2-core.sh`: compila o core de PS2 com um ajuste que tira as
-quedas de fps do MoltenVK em efeitos como as orbs do God of War (veja `docs/decisoes.md`). As capas vêm do libretro-thumbnails.
+quedas de fps do MoltenVK em efeitos como as orbs do God of War, e `scripts/build-n64-core.sh`,
+que tira as travadas do N64 acima da resolução nativa (veja `docs/decisoes.md`). As capas vêm do libretro-thumbnails.
 Os dados ficam em `~/.local/share/arkan` (Linux) ou `~/Library/Application Support/arkan` (macOS).
 
 Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB). No

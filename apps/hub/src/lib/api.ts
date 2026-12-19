@@ -157,7 +157,8 @@ export const api = {
 export type ThumbKind = 'Named_Boxarts' | 'Named_Titles' | 'Named_Snaps'
 export function thumb(g: Game, kind: ThumbKind): string {
   const repo = g.system.replace(/ /g, '_')
-  const q = new URLSearchParams({ repo, kind, name: g.thumb })
+  // v: muda quando o cache antigo do navegador deve ser ignorado (2: symlinks do repositório)
+  const q = new URLSearchParams({ repo, kind, name: g.thumb, v: '2' })
   return `/api/cover?${q}`
 }
 
