@@ -1,6 +1,7 @@
 //! Menu do Arkan durante o jogo: painel lateral que pausa o jogo (como no protótipo).
 
 use crate::overlay::{Canvas, Fonts, Rgba, Weight, BLACK, DIM, RED, WHITE};
+use arkan_cheevos::GameProgress;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -10,6 +11,22 @@ pub enum Action {
     Reset,
     Scanlines,
     Fullscreen,
+    /// consoles 3D: bicúbico nítido ou pixel cru
+    Sharp,
+    /// SNES e GBA: pixel cru, suave, TV de tubo ou tela LCD
+    Filter,
+    /// GBA: cores da tela do aparelho ou cruas
+    GbaColor,
+    /// consoles 3D: FXAA e realce de cor
+    PostFx,
+    /// PS2: filtro anisotrópico e blending de precisão alta
+    Ps2Quality,
+    /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
+    Resolution,
+    /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)
+    Widescreen,
+    /// lista de conquistas do RetroAchievements deste jogo
+    Cheevos,
     Quit,
 }
 
@@ -118,4 +135,142 @@ pub fn toast(c: &mut Canvas, f: &mut Fonts, s: f32, msg: &str) {
     let (x, y) = (20.0 * s, c.h as f32 - 20.0 * s - bh);
     c.rect(x, y, bw, bh, 12.0 * s, [12, 12, 16, 230]);
     c.text(f, Weight::Medium, fs, x + 16.0 * s, y + bh / 2.0 + fs * 0.36, WHITE, msg);
+}
+
+const GOLD: Rgba = [242, 193, 78, 255];
+
+/// Lista de conquistas aberta por cima do menu.
+pub struct CheevoView {
+    pub p: GameProgress,
+    pub sel: usize,
+    /// Primeira linha visível (a lista rola para manter `sel` na tela).
+    pub top: usize,
+}
+
+impl CheevoView {
+    pub fn new(p: GameProgress) -> Self {
+        Self { p, sel: 0, top: 0 }
+    }
+
+    /// Move a seleção. Retorna se mudou.
+    pub fn step(&mut self, d: i32) -> bool {
+        let n = self.p.achievements.len() as i32;
+        let i = (self.sel as i32 + d).clamp(0, (n - 1).max(0)) as usize;
+        let moved = i != self.sel;
+        self.sel = i;
+        moved
+    }
+}
+
+/// Desenha a lista de conquistas. `when` transforma o momento do desbloqueio
+/// (segundos desde 1970) em texto ("há 2 dias").
+pub fn draw_cheevos(c: &mut Canvas, f: &mut Fonts, s: f32, v: &mut CheevoView, when: impl Fn(i64) -> String) {
+    let (w, h) = (c.w as f32, c.h as f32);
+    c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 190]);
+
+    let pw = (720.0 * s).min(w - 40.0 * s);
+    let x0 = (w - pw) / 2.0;
+    let (py, ph) = (24.0 * s, h - 48.0 * s);
+    // opaco: o texto do jogo por trás atrapalharia a leitura
+    c.rect(x0, py, pw, ph, 16.0 * s, [12, 12, 16, 255]);
+
+    let pad = 26.0 * s;
+    let inner = pw - pad * 2.0;
+    let mut y = py + 36.0 * s;
+    c.text(f, Weight::Medium, 11.0 * s, x0 + pad, y, DIM, "CONQUISTAS");
+    y += 28.0 * s;
+    let title = f.wrap(Weight::Medium, 20.0 * s, &v.p.title, inner, 1).pop().unwrap_or_default();
+    c.text(f, Weight::Medium, 20.0 * s, x0 + pad, y, WHITE, &title);
+    y += 24.0 * s;
+    let (got, total) = (v.p.unlocked(), v.p.achievements.len());
+    let summary = format!("{got} de {total} · {} de {} pts", v.p.points_unlocked(), v.p.points_total());
+    c.text(f, Weight::Regular, 13.0 * s, x0 + pad, y, DIM, &summary);
+    y += 12.0 * s;
+    // barra de progresso
+    let bw = inner;
+    c.rect(x0 + pad, y, bw, 4.0 * s, 2.0 * s, [255, 255, 255, 30]);
+    if total > 0 && got > 0 {
+        c.rect(x0 + pad, y, (bw * got as f32 / total as f32).max(4.0 * s), 4.0 * s, 2.0 * s, GOLD);
+    }
+    y += 18.0 * s;
+
+    let foot = 40.0 * s;
+    let rh = 62.0 * s;
+    let visible = (((py + ph - foot) - y) / rh).floor().max(1.0) as usize;
+    if v.sel < v.top {
+        v.top = v.sel;
+    } else if v.sel >= v.top + visible {
+        v.top = v.sel + 1 - visible;
+    }
+    for (i, a) in v.p.achievements.iter().enumerate().skip(v.top).take(visible) {
+        let got = a.unlocked > 0;
+        let focused = i == v.sel;
+        let (rx, rw) = (x0 + pad - 10.0 * s, inner + 20.0 * s);
+        if focused {
+            c.rect(rx, y + 2.0 * s, rw, rh - 4.0 * s, 10.0 * s, [255, 255, 255, 34]);
+        }
+        // pontos no lugar do emblema: dourado se já é sua
+        let (bx, bs) = (rx + 10.0 * s, 42.0 * s);
+        let by = y + (rh - bs) / 2.0;
+        c.rect(bx, by, bs, bs, 8.0 * s, if got { [242, 193, 78, 40] } else { [255, 255, 255, 14] });
+        let pts = a.points.to_string();
+        let fs = 15.0 * s;
+        let tw = f.measure(Weight::Medium, fs, &pts);
+        c.text(f, Weight::Medium, fs, bx + (bs - tw) / 2.0, by + bs / 2.0 + fs * 0.36, if got { GOLD } else { [255, 255, 255, 110] }, &pts);
+
+        // à direita: quando foi, progresso ou "bloqueada"
+        let right = if got {
+            when(a.unlocked)
+        } else if !a.progress.is_empty() {
+            a.progress.clone()
+        } else {
+            "bloqueada".into()
+        };
+        let rs = 11.5 * s;
+        let rwid = f.measure(Weight::Regular, rs, &right);
+        let rcol: Rgba = if got { [242, 193, 78, 200] } else { [255, 255, 255, 110] };
+        c.text(f, Weight::Regular, rs, rx + rw - 12.0 * s - rwid, y + rh / 2.0 + rs * 0.36, rcol, &right);
+
+        let tx = bx + bs + 14.0 * s;
+        let tmax = (rx + rw - 24.0 * s - rwid) - tx;
+        let tcol: Rgba = if got || focused { WHITE } else { [255, 255, 255, 190] };
+        let t = f.wrap(Weight::Medium, 14.5 * s, &a.title, tmax, 1).pop().unwrap_or_default();
+        c.text(f, Weight::Medium, 14.5 * s, tx, y + 26.0 * s, tcol, &t);
+        let d = f.wrap(Weight::Regular, 12.0 * s, &a.description, tmax, 1).pop().unwrap_or_default();
+        c.text(f, Weight::Regular, 12.0 * s, tx, y + 45.0 * s, [255, 255, 255, 120], &d);
+        y += rh;
+    }
+    if total == 0 {
+        c.text(f, Weight::Regular, 14.0 * s, x0 + pad, y + 24.0 * s, DIM, "Nenhuma conquista para mostrar.");
+    }
+
+    let more = if v.top + visible < total { format!("   ·   {} abaixo", total - v.top - visible) } else { String::new() };
+    let hint = format!("↑↓ rolar   Esc voltar{more}");
+    c.text(f, Weight::Regular, 11.5 * s, x0 + pad, py + ph - 18.0 * s, [255, 255, 255, 110], &hint);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arkan_cheevos::AchievementInfo;
+
+    #[test]
+    fn cheevo_view_scrolls_within_bounds() {
+        let p = GameProgress {
+            achievements: (0..5).map(|id| AchievementInfo { id, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let mut v = CheevoView::new(p);
+        assert!(!v.step(-1));
+        assert!(v.step(1));
+        for _ in 0..10 {
+            v.step(1);
+        }
+        assert_eq!(v.sel, 4);
+        let mut c = Canvas::new(800, 300);
+        let mut f = Fonts::new();
+        draw_cheevos(&mut c, &mut f, 1.0, &mut v, |_| "ontem".into());
+        // a seleção (última) continua visível depois de desenhar
+        assert!(v.top > 0 && v.top <= 4);
+    }
 }

@@ -11,10 +11,12 @@ mod video;
 
 use anyhow::{Context, Result};
 use arkan_libretro::{Core, Dirs};
+use arkan_library::game_settings::{next_resolution, normalize_resolution, resolution_steps};
+use arkan_library::{Console, Filter2d, PostFx};
 use menu::{Action, Item};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -31,11 +33,14 @@ USO:
 
 OPÇÕES:
   --core <arquivo>    core libretro (.dylib / .so / .dll)
-  --rom <arquivo>     jogo a carregar
+  --rom <arquivo>     jogo a carregar (sem ele, o core sobe sozinho se aceitar: ex. BIOS do PS2)
   --data <pasta>      pasta de dados (BIOS, saves, states) [padrão: arkan-data]
   --scale <n>         tamanho inicial da janela em múltiplos da resolução [padrão: video.json ou 3]
   --probe             só mostra nome, versão e extensões do core
   --headless <n>      roda n frames sem janela e testa save state (diagnóstico)
+  --option <k=v>      opção do core (repetível), por cima das que o Arkan fixa
+  --resume            continua de onde parou (estado gravado sozinho ao sair)
+  --options           só lista as opções do core (com o jogo carregado) e sai
 
 TECLAS:
   setas  direcional     Z  B     X  A     A  Y     S  X
@@ -52,6 +57,9 @@ struct Args {
     scale: Option<u32>,
     probe: bool,
     headless: Option<u32>,
+    list_options: bool,
+    resume: bool,
+    options: Vec<(String, String)>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -69,6 +77,16 @@ fn parse_args() -> Result<Args> {
             .unwrap_or_else(|| PathBuf::from("arkan-data")),
         scale: a.opt_value_from_str("--scale")?,
         headless: a.opt_value_from_str("--headless")?,
+        list_options: a.contains("--options"),
+        resume: a.contains("--resume"),
+        options: a
+            .values_from_str::<_, String>("--option")?
+            .into_iter()
+            .map(|o| match o.split_once('=') {
+                Some((k, v)) => Ok((k.to_string(), v.to_string())),
+                None => anyhow::bail!("--option espera chave=valor, veio {o:?}"),
+            })
+            .collect::<Result<_>>()?,
     };
     let rest = a.finish();
     if !rest.is_empty() {
@@ -77,7 +95,32 @@ fn parse_args() -> Result<Args> {
     Ok(args)
 }
 
+/// macOS: marca a thread principal como interativa. As threads que o core cria herdam a
+/// prioridade, e o sistema não as joga nos núcleos de eficiência (no M1, metade da CPU).
+#[cfg(target_os = "macos")]
+fn interactive_priority() {
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    unsafe {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn interactive_priority() {}
+
 fn main() -> Result<()> {
+    interactive_priority();
+    // MoltenVK (Vulkan no Mac): deixa o Metal compilar shaders em várias threads ao mesmo
+    // tempo. Um efeito novo no PS2 pode pedir vários shaders num frame só, e compilados um
+    // por vez viravam uma travada perceptível. Antes de qualquer thread: set_var não é
+    // seguro com outras threads lendo o ambiente.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION").is_none() {
+        std::env::set_var("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1");
+    }
     let args = parse_args()?;
     let dirs = Dirs { system: args.data.join("system"), saves: args.data.join("saves") };
 
@@ -89,42 +132,173 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let rom = args.rom.clone().context("faltou --rom (veja --help)")?;
     // Jogos dentro de .zip são extraídos uma vez para a pasta de cache: o core precisa do arquivo.
-    let rom = arkan_library::materialize(&rom, &args.data.join("cache")).context("não foi possível abrir o arquivo do jogo")?;
+    let rom = match &args.rom {
+        Some(r) => Some(arkan_library::materialize(r, &args.data.join("cache")).context("não foi possível abrir o arquivo do jogo")?),
+        None => None,
+    };
     let core_file = args.core.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let core = Core::load_with_options(&args.core, &rom, &dirs, core_options(&core_file)).context("não foi possível carregar o jogo")?;
-    let stem = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into());
-    let av = core.av();
-    println!(
-        "{} {} · {}x{} · {:.3} fps · {:.0} Hz",
-        core.info().name,
-        core.info().version,
-        av.geometry.base_width,
-        av.geometry.base_height,
-        av.timing.fps,
-        av.timing.sample_rate
-    );
-
-    if let Some(frames) = args.headless {
-        return headless(core, frames, &dirs.saves.join(format!("{stem}.ppm")));
-    }
-
+    let stem = match &rom {
+        Some(r) => r.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into()),
+        None => "BIOS".into(),
+    };
+    // Ajustes só deste jogo (hub ou menu do jogo), por cima dos gerais.
+    let game = arkan_library::GameSettings::load(&args.data, &stem);
     // Preferências de vídeo (as mesmas da tela de ajustes do hub).
     let mut video = arkan_library::Video::load(&args.data);
     if let Some(s) = args.scale {
         video.scale = s.clamp(1, 8);
     }
-    let mut app = App::new(core, stem, dirs, args.data.clone(), video);
+    let mut options: Vec<(String, String)> = core_options(&core_file).iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    // Resolução interna (do jogo, ou a geral do console), no passo que o core aceita.
+    let console = console_of(&core_file);
+    let res = console.map_or(1, |c| normalize_resolution(c, game.resolution.unwrap_or(video.resolution(c))));
+    if console == Some(Console::Ps1) && res > 1 {
+        // Acima da nativa o PS1 desenha pela GPU (Vulkan; no macOS, via MoltenVK): o software
+        // só desenha em 1×. PGXP corrige a geometria (polígonos tremendo, texturas tortas), o
+        // que a resolução maior deixaria mais visível; cor de 24 bits tira o dither.
+        for (k, v) in [
+            ("swanstation_GPU_Renderer", "Vulkan".to_string()),
+            ("swanstation_GPU_ResolutionScale", res.to_string()),
+            ("swanstation_GPU_PGXPEnable", "true".into()),
+            ("swanstation_GPU_PGXPCulling", "true".into()),
+            ("swanstation_GPU_PGXPTextureCorrection", "true".into()),
+            ("swanstation_GPU_TrueColor", "true".into()),
+        ] {
+            options.retain(|(ok, _)| ok != k);
+            options.push((k.into(), v));
+        }
+    }
+    if console == Some(Console::N64) && res > 1 && core_file.contains("mupen64plus_next") {
+        // Acima da nativa o RDP desenha pela GPU (paraLLEl-RDP, Vulkan), que exige o RSP em
+        // LLE: o paraLLEl-RSP, recompilado, é o mais rápido. O Angrylion só desenha em 1×.
+        for (k, v) in [
+            ("mupen64plus-rdp-plugin", "parallel".to_string()),
+            ("mupen64plus-rsp-plugin", "parallel".into()),
+            ("mupen64plus-parallel-rdp-upscaling", format!("{res}x")),
+        ] {
+            options.retain(|(ok, _)| ok != k);
+            options.push((k.into(), v));
+        }
+    }
+    if console == Some(Console::Gba) && core_file.contains("mgba") {
+        options.push(("mgba_color_correction".into(), gba_color(video.gba_color).into()));
+    }
+    if core_file.contains("pcsx2") {
+        if let Some(bios) = ps2_bios(&dirs.system) {
+            options.push(("pcsx2_bios".into(), bios));
+        }
+        // os valores são os rótulos do próprio core
+        let res = match res {
+            8 => "8x",
+            4 => "4x",
+            2 => "2x",
+            _ => "1x (Native)",
+        };
+        options.push(("pcsx2_upscale_multiplier".into(), res.into()));
+        for (k, v) in ps2_quality(video.ps2_enhanced) {
+            options.push((k.into(), v.into()));
+        }
+        if game.widescreen == Some(true) {
+            options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
+        }
+        for (k, v) in arkan_library::game_settings::builtin_options(&stem) {
+            options.retain(|(ok, _)| ok != k);
+            options.push((k.to_string(), v.to_string()));
+        }
+    }
+    for (k, v) in &game.options {
+        options.retain(|(ok, _)| ok != k);
+        options.push((k.clone(), v.clone()));
+    }
+    for (k, v) in &args.options {
+        options.retain(|(ok, _)| ok != k);
+        options.push((k.clone(), v.clone()));
+    }
+    let options: Vec<(&str, &str)> = options.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let core = Core::load_content(&args.core, rom.as_deref(), &dirs, &options).context("não foi possível carregar o jogo")?;
+    let av = core.av();
+    println!(
+        "{} {} · {}x{} · {:.3} fps · {:.0} Hz{}",
+        core.info().name,
+        core.info().version,
+        av.geometry.base_width,
+        av.geometry.base_height,
+        av.timing.fps,
+        av.timing.sample_rate,
+        if core.hardware_rendered() { " · Vulkan" } else { "" }
+    );
+
+    if args.list_options {
+        for d in core.option_defs() {
+            let cur = core.option(&d.key).unwrap_or_default();
+            println!("{} = {:?}  ({})", d.key, cur, d.desc);
+            let vals: Vec<String> = d.values.iter().map(|(v, l)| if l.is_empty() || l == v { v.clone() } else { format!("{v} [{l}]") }).collect();
+            println!("    {}", vals.join(" | "));
+            if !d.info.is_empty() {
+                println!("    {}", d.info.replace('\n', " "));
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(frames) = args.headless {
+        let resume = args.resume.then(|| dirs.saves.join(format!("{stem}.auto.state")));
+        return headless(core, frames, &dirs.saves.join(format!("{stem}.ppm")), resume.as_deref());
+    }
+
+    let mut app = App::new(core, stem, dirs, args.data.clone(), video, game);
     app.load_sram();
-    app.start_cheevos(&rom);
+    if args.resume {
+        app.resume();
+    }
+    if let Some(rom) = &rom {
+        app.start_cheevos(rom);
+    }
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
+    if app.restart {
+        // Reabre o jogo no mesmo ponto com os ajustes novos (ex.: resolução do PS2, que o
+        // core só aplica ao carregar). O core é descarregado antes, gravando memory cards.
+        drop(app);
+        if std::env::var_os("ARKAN_HUB").is_some() {
+            // aberto pelo hub: ele reabre (um processo novo, iniciado como app de verdade)
+            std::process::exit(EXIT_RESTART);
+        }
+        restart_with_resume();
+    }
     Ok(())
 }
 
-/// Opções de core que o Arkan fixa. O Arkan ainda não entrega a GPU aos cores
-/// (contexto OpenGL/Vulkan), então os que têm renderizador por software usam ele.
+/// Código de saída que pede ao hub para reabrir o jogo continuando do ponto gravado.
+const EXIT_RESTART: i32 = 75;
+
+/// Roda o `arkan-run` de novo com os mesmos argumentos e `--resume`. No Unix, troca o
+/// processo (mesmo PID: o hub continua vendo o jogo aberto).
+/// Quantos frames esperar o core expor a memória antes de desistir das conquistas.
+const CHEEVOS_WAIT_FRAMES: u64 = 300;
+
+fn restart_with_resume() {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("arkan-run"));
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| a != "--resume").collect();
+    args.push("--resume".into());
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = cmd.exec();
+        eprintln!("não foi possível reabrir o jogo: {e}");
+    }
+    #[cfg(not(unix))]
+    if let Err(e) = cmd.spawn() {
+        eprintln!("não foi possível reabrir o jogo: {e}");
+    }
+}
+
+/// Opções de core que o Arkan fixa. O Arkan entrega aos cores só um contexto Vulkan
+/// (não OpenGL). PS1 e N64 ficam nos renderizadores por software na resolução nativa (os
+/// mais fiéis); acima dela, `main` troca para os de Vulkan. O PS2 precisa da GPU sempre.
 fn core_options(core_file: &str) -> &'static [(&'static str, &'static str)] {
     if core_file.contains("swanstation") {
         &[("swanstation_GPU_Renderer", "Software")]
@@ -133,31 +307,89 @@ fn core_options(core_file: &str) -> &'static [(&'static str, &'static str)] {
         &[("mupen64plus-rdp-plugin", "angrylion"), ("mupen64plus-rsp-plugin", "cxd4")]
     } else if core_file.contains("parallel_n64") {
         &[("parallel-n64-gfxplugin", "angrylion"), ("parallel-n64-rspplugin", "cxd4")]
+    } else if core_file.contains("pcsx2") {
+        // ParaLLEl PS2: renderizador Vulkan do PCSX2 (no macOS, via MoltenVK)
+        &[("pcsx2_renderer", "Vulkan")]
     } else {
         &[]
     }
 }
 
+/// BIOS do PS2 em `system/pcsx2/bios` (onde o ParaLLEl PS2 procura). O core não escolhe
+/// sozinho: sem a opção `pcsx2_bios`, ele recusa o jogo mesmo com a BIOS na pasta.
+fn ps2_bios(system: &Path) -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir(system.join("pcsx2/bios"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.len() == 4 * 1024 * 1024))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_lowercase().ends_with(".bin"))
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+/// Frames mínimos antes de um save state. O ParaLLEl PS2 trava (para sempre, dentro do
+/// core) se o estado é salvo no primeiro segundo do boot; 5 s dão folga.
+fn min_frames_before_state(core: &Core) -> u64 {
+    if core.info().name.to_lowercase().contains("ps2") {
+        300
+    } else {
+        0
+    }
+}
+
 /// Roda sem janela: útil para testar um core/jogo e o ciclo de save state em CI.
-fn headless(mut core: Core, frames: u32, ppm: &Path) -> Result<()> {
+fn headless(mut core: Core, frames: u32, ppm: &Path, resume: Option<&Path>) -> Result<()> {
     let mut audio = Vec::new();
-    for _ in 0..frames {
+    // último frame visto (jogos e demos com tela parada só mandam frames repetidos)
+    let mut last = arkan_libretro::Frame::default();
+    let mut n_frame = 0u64;
+    let mut run = |core: &mut Core, audio: &mut Vec<i16>| {
+        n_frame += 1;
+        let t0 = Instant::now();
         core.run_frame([0, 0]);
-        core.drain_audio(&mut audio);
+        let d = t0.elapsed();
+        let gpu = arkan_libretro::vulkan::take_gpu_wait();
+        if d > Duration::from_millis(50) {
+            eprintln!("engasgo: frame {n_frame} levou {:.0} ms (esperando a GPU {:.0} ms)", d.as_secs_f64() * 1000.0, gpu.as_secs_f64() * 1000.0);
+        }
+        core.drain_audio(audio);
+        core.with_new_frame(|f| last.clone_from(f));
+    };
+    // --resume: mede a partir do estado gravado ao sair (ex.: no meio da jogatina)
+    if let Some(p) = resume {
+        for _ in 0..min_frames_before_state(&core) {
+            run(&mut core, &mut audio);
+        }
+        core.load_state(&std::fs::read(p).with_context(|| format!("sem estado em {}", p.display()))?)?;
+        eprintln!("  continuando de {}", p.display());
+    }
+    let start = Instant::now();
+    let (mut lap, mut lap_n) = (start, 0);
+    for n in 1..=frames {
+        run(&mut core, &mut audio);
+        if n % 300 == 0 || (n < 300 && n % 60 == 0) {
+            // fps dos últimos frames (o começo inclui compilar shaders e aquecer o JIT)
+            eprintln!("  {n} frames · {:.1} fps", (n - lap_n) as f64 / lap.elapsed().as_secs_f64());
+            (lap, lap_n) = (Instant::now(), n);
+        }
+    }
+    eprintln!("  {frames} frames em {:.1} s; testando save state", start.elapsed().as_secs_f64());
+    for _ in frames as u64..min_frames_before_state(&core) {
+        run(&mut core, &mut audio);
     }
     let state = core.save_state()?;
     for _ in 0..30 {
-        core.run_frame([0, 0]);
+        run(&mut core, &mut audio);
     }
     core.load_state(&state)?;
-    let mut saved = false;
-    core.with_new_frame(|_| {});
-    core.run_frame([0, 0]);
-    core.with_new_frame(|f| {
-        let mut out = format!("P6\n{} {}\n255\n", f.width, f.height).into_bytes();
-        out.extend(f.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
-        saved = std::fs::write(ppm, out).is_ok();
-    });
+    run(&mut core, &mut audio);
+    let saved = last.width > 0 && {
+        let mut out = format!("P6\n{} {}\n255\n", last.width, last.height).into_bytes();
+        out.extend(last.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(ppm, out).is_ok()
+    };
     println!(
         "ok: {frames} frames, {} amostras de áudio, save state de {} KB{}",
         audio.len() / 2,
@@ -183,7 +415,8 @@ struct App {
     scanlines: bool,
     /// Diagnóstico: ARKAN_AUTOQUIT=<segundos> fecha o jogo sozinho.
     quit_at: Option<Instant>,
-    /// Diagnóstico: ARKAN_MENU=<segundos> abre o menu sozinho (para capturas de tela).
+    /// Diagnóstico: ARKAN_MENU=<segundos> abre o menu sozinho (para capturas de tela);
+    /// com ARKAN_MENU_CHEEVOS=1, já na lista de conquistas.
     menu_at: Option<Instant>,
     had_focus: bool,
     /// Nome do jogo para o menu ("The Legend of Zelda: A Link to the Past").
@@ -195,20 +428,57 @@ struct App {
     toasts: std::collections::VecDeque<(String, Duration)>,
     /// RetroAchievements (modo casual), se o usuário entrou na conta pelo hub.
     cheevos: Option<arkan_cheevos::Session>,
+    /// Jogo à espera da memória do core para ligar as conquistas (o Mupen64Plus-Next
+    /// só aloca a RAM do N64 no primeiro frame).
+    cheevos_rom: Option<PathBuf>,
+    /// Último retrato das conquistas (para o item do menu).
+    cheevo_progress: Option<arkan_cheevos::GameProgress>,
+    /// Lista de conquistas aberta no menu.
+    cheevo_view: Option<menu::CheevoView>,
     /// A camada de interface precisa ser redesenhada.
     dirty: bool,
+    /// Frames rodados desde que o jogo abriu.
+    frames: u64,
+    /// SRAM como estava na última gravação (para gravar de novo só quando muda).
+    sram_saved: Option<Vec<u8>>,
+    next_sram_check: Instant,
+    /// `ARKAN_FPS=1`: mede e imprime a cada 5 s quanto tempo vai em emular e desenhar
+    stats: Option<Stats>,
+    /// jogo de PS2: o menu ganha resolução e widescreen
+    /// console do core, quando o Arkan o conhece (resolução, widescreen do PS2)
+    console: Option<Console>,
+    /// console 3D (PS1, N64, PS2): pode usar o redimensionamento nítido
+    is_3d: bool,
+    /// ajustes só deste jogo (`games/<jogo>.json`)
+    game: arkan_library::GameSettings,
+    /// sair e reabrir no mesmo ponto (ajuste que o core só lê ao carregar)
+    restart: bool,
+    /// Saves de saída já gravados (o `quit` e o `exiting` podem rodar os dois).
+    exit_saved: bool,
+    /// Carregar o estado de "continuar" assim que o jogo puder.
+    pending_resume: bool,
 }
 
 const TOAST: Duration = Duration::from_millis(2500);
+/// De quanto em quanto tempo a SRAM é conferida e gravada se mudou (crash não perde o save).
+const SRAM_EVERY: Duration = Duration::from_secs(30);
 
 impl App {
-    fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video) -> Self {
-        // N64: as setas e o analógico esquerdo controlam o analógico do console
-        let analog = core.info().name.to_lowercase().contains("n64") || core.info().name.to_lowercase().contains("mupen");
+    fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video, game: arkan_library::GameSettings) -> Self {
+        // N64: as setas e o analógico esquerdo controlam o analógico do console.
+        // PS2: analógicos e direcional separados (DualShock 2).
+        let name = core.info().name.to_lowercase();
+        let mode = if name.contains("n64") || name.contains("mupen") {
+            input::Mode::Analog
+        } else if name.contains("ps2") || name.contains("pcsx2") {
+            input::Mode::DualAnalog
+        } else {
+            input::Mode::Digital
+        };
         let av = core.av();
         Self {
             audio: audio::Audio::new(av.timing.sample_rate),
-            input: input::Input::new(analog),
+            input: input::Input::new(mode, &arkan_library::controls::Controls::load(&data)),
             frame_dt: Duration::from_secs_f64(1.0 / av.timing.fps.max(1.0)),
             next_frame: Instant::now(),
             audio_buf: Vec::with_capacity(4096),
@@ -234,8 +504,21 @@ impl App {
             fonts: overlay::Fonts::new(),
             toast: Some(("Esc abre o menu do Arkan".into(), Instant::now() + Duration::from_secs(4))),
             dirty: true,
+            frames: 0,
+            sram_saved: None,
+            next_sram_check: Instant::now() + SRAM_EVERY,
+            stats: std::env::var_os("ARKAN_FPS").map(|_| Stats::new()),
+            console: console_of(&name),
+            is_3d: ["ps2", "pcsx2", "swanstation", "duckstation", "beetle psx", "mednafen psx", "n64", "mupen"].iter().any(|k| name.contains(k)),
+            game,
+            restart: false,
+            exit_saved: false,
+            pending_resume: false,
             toasts: Default::default(),
             cheevos: None,
+            cheevos_rom: None,
+            cheevo_progress: None,
+            cheevo_view: None,
         }
     }
 
@@ -254,9 +537,48 @@ impl App {
             Ok(false) => {}
             Err(e) => eprintln!("falha ao ler o save do cartucho: {e}"),
         }
+        self.sram_saved = self.core.sram_snapshot();
+    }
+
+    /// Grava a SRAM se ela mudou desde a última vez.
+    fn flush_sram(&mut self) {
+        let now = self.core.sram_snapshot();
+        if now.is_some() && now != self.sram_saved {
+            self.save_sram();
+        }
+    }
+
+    /// Estado de "continuar de onde parou": gravado sozinho ao sair.
+    fn auto_state_path(&self) -> PathBuf {
+        self.dirs.saves.join(format!("{}.auto.state", self.stem))
+    }
+
+    fn save_auto_state(&mut self) {
+        if self.frames < min_frames_before_state(&self.core).max(60) {
+            return; // jogo mal começou: não vale sobrescrever o ponto anterior
+        }
+        match self.core.save_state().and_then(|s| Ok(arkan_library::write_atomic(&self.auto_state_path(), &s)?)) {
+            Ok(()) => eprintln!("progresso gravado para continuar depois: {}", self.auto_state_path().display()),
+            Err(e) => eprintln!("falha ao gravar o progresso: {e}"),
+        }
+    }
+
+    /// Carrega o estado gravado ao sair da última vez (`--resume`).
+    fn resume(&mut self) {
+        self.pending_resume = self.auto_state_path().exists();
+    }
+
+    /// Saves de saída: SRAM e o ponto de "continuar". Roda uma vez só.
+    fn save_on_exit(&mut self) {
+        if std::mem::replace(&mut self.exit_saved, true) {
+            return;
+        }
+        self.save_sram();
+        self.save_auto_state();
     }
 
     fn save_sram(&mut self) {
+        self.sram_saved = self.core.sram_snapshot();
         let p = self.sram_path();
         match self.core.save_sram(&p) {
             Ok(true) => eprintln!("save do cartucho gravado: {}", p.display()),
@@ -266,16 +588,48 @@ impl App {
     }
 
     fn start_cheevos(&mut self, rom: &Path) {
-        // por enquanto só SNES (PS1 precisa do leitor de CD da rcheevos)
-        let ext = rom.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if ext != "sfc" && ext != "smc" {
+        self.cheevos_rom = None;
+        let Some(account) = arkan_cheevos::Account::load(&self.data) else { return };
+        let info = self.core.info();
+        let Some(console) = arkan_cheevos::Console::detect(rom, &info.name) else { return };
+        // sem a RAM principal ainda: tenta de novo nos próximos frames
+        if self.core.memory_region(arkan_cheevos::MEMORY_SYSTEM_RAM).is_none()
+            && self.core.memory_maps().is_empty()
+            && self.frames < CHEEVOS_WAIT_FRAMES
+        {
+            self.cheevos_rom = Some(rom.to_path_buf());
             return;
         }
-        let Some(account) = arkan_cheevos::Account::load(&self.data) else { return };
-        let region = |id| self.core.memory_region(id).map(|(ptr, len)| arkan_cheevos::Region { ptr, len });
-        let (wram, sram) = (region(2), region(0));
-        let info = self.core.info();
-        self.cheevos = arkan_cheevos::Session::start(&account, rom, (&info.name, &info.version), wram, sram);
+        // a rcheevos monta o espaço de endereços do console a partir disto
+        let ids = [arkan_cheevos::MEMORY_SAVE_RAM, arkan_cheevos::MEMORY_SYSTEM_RAM, arkan_cheevos::MEMORY_VIDEO_RAM];
+        let memory = arkan_cheevos::Memory {
+            regions: ids
+                .into_iter()
+                .filter_map(|id| self.core.memory_region(id).map(|(ptr, len)| (id, arkan_cheevos::Region { ptr, len })))
+                .collect(),
+            maps: self
+                .core
+                .memory_maps()
+                .into_iter()
+                .map(|d| arkan_cheevos::MemoryDescriptor {
+                    flags: d.flags,
+                    ptr: d.ptr,
+                    offset: d.offset,
+                    start: d.start,
+                    select: d.select,
+                    disconnect: d.disconnect,
+                    len: d.len,
+                    addrspace: d.addrspace,
+                })
+                .collect(),
+        };
+        match arkan_cheevos::Session::start(&account, &self.data, rom, console, (&info.name, &info.version), &memory) {
+            Ok(s) => self.cheevos = Some(s),
+            Err(msg) => {
+                eprintln!("{msg}");
+                self.queue_toast(msg, Duration::from_secs(5));
+            }
+        }
     }
 
     /// Põe um aviso na fila (não interrompe o que está na tela).
@@ -289,7 +643,17 @@ impl App {
             c.idle();
         }
         use arkan_cheevos::Event;
-        for e in c.pump() {
+        let events = c.pump();
+        // retrato para a tela de conquistas do hub: ao carregar e a cada conquista
+        if events.iter().any(|e| matches!(e, Event::GameLoaded { .. } | Event::Unlocked { .. } | Event::Completed { .. })) {
+            if let Some(p) = c.progress() {
+                if let Err(e) = p.save(&self.data, &self.stem) {
+                    eprintln!("falha ao gravar o progresso das conquistas: {e}");
+                }
+                self.cheevo_progress = Some(p);
+            }
+        }
+        for e in events {
             eprintln!("RetroAchievements: {e:?}");
             match e {
                 Event::GameLoaded { unlocked, total, .. } => {
@@ -305,6 +669,7 @@ impl App {
                     self.queue_toast(format!("Todas as conquistas de {title}!"), Duration::from_secs(6))
                 }
                 Event::Error(msg) => self.queue_toast(msg, Duration::from_secs(5)),
+                Event::Notice(msg) => self.queue_toast(msg, Duration::from_secs(5)),
             }
         }
     }
@@ -313,6 +678,32 @@ impl App {
         eprintln!("{msg}");
         self.toast = Some((msg.to_string(), Instant::now() + TOAST));
         self.dirty = true;
+    }
+
+    /// Como esticar o frame: bicúbico nítido nos consoles 3D (se ligado), o filtro escolhido
+    /// no SNES e no GBA, pixel cru no resto.
+    fn filter(&self) -> video::Filter {
+        if self.is_3d {
+            return if self.video.sharp_3d { video::Filter::Sharp } else { video::Filter::Pixel };
+        }
+        match self.console.and_then(|c| self.video.filter(c)) {
+            Some(Filter2d::Smooth) => video::Filter::Smooth,
+            Some(Filter2d::Crt) => video::Filter::Crt,
+            Some(Filter2d::Lcd) => video::Filter::Lcd,
+            Some(Filter2d::Pixel) | None => video::Filter::Pixel,
+        }
+    }
+
+    /// Pós-processamento: só nos consoles 3D.
+    fn post(&self) -> Option<video::Post> {
+        if !self.is_3d {
+            return None;
+        }
+        match self.video.postfx {
+            PostFx::Off => None,
+            PostFx::Aa => Some(video::Post { fxaa: true, vibrance: 0.0 }),
+            PostFx::AaColor => Some(video::Post { fxaa: true, vibrance: 0.25 }),
+        }
     }
 
     /// Grava scanlines e tela cheia para a próxima vez (e para a tela de ajustes do hub).
@@ -325,7 +716,7 @@ impl App {
 
     fn items(&self) -> Vec<Item> {
         let state = std::fs::metadata(self.state_path()).and_then(|m| m.modified()).ok();
-        vec![
+        let mut items = vec![
             Item { action: Action::Resume, label: "Continuar", value: String::new(), enabled: true },
             Item { action: Action::Save, label: "Salvar estado", value: "slot 1".into(), enabled: true },
             Item {
@@ -335,10 +726,74 @@ impl App {
                 enabled: state.is_some(),
             },
             Item { action: Action::Reset, label: "Reiniciar o jogo", value: String::new(), enabled: true },
+        ];
+        // conquistas: só com a sessão do RetroAchievements ativa
+        if self.cheevos.is_some() {
+            let value = match &self.cheevo_progress {
+                Some(p) => format!("{} de {}", p.unlocked(), p.achievements.len()),
+                None => "carregando".into(),
+            };
+            items.push(Item { action: Action::Cheevos, label: "Conquistas", value, enabled: self.cheevo_progress.is_some() });
+        }
+        items.extend([
             Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true },
             Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true },
-            Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true },
-        ]
+        ]);
+        if self.is_3d {
+            items.push(Item {
+                action: Action::Sharp,
+                label: "Imagem",
+                value: (if self.video.sharp_3d { "nítida (bicúbico)" } else { "pixel cru" }).into(),
+                enabled: true,
+            });
+        }
+        if self.is_3d {
+            items.push(Item { action: Action::PostFx, label: "Realce", value: self.video.postfx.label().into(), enabled: true });
+        }
+        if self.console == Some(Console::Ps2) {
+            let v = if self.video.ps2_enhanced { "nítidas (16×)" } else { "originais" };
+            items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true });
+        }
+        if let Some(f) = self.console.and_then(|c| self.video.filter(c)) {
+            items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true });
+        }
+        if self.console == Some(Console::Gba) {
+            let v = if self.video.gba_color { "como no aparelho" } else { "cruas" };
+            items.push(Item { action: Action::GbaColor, label: "Cores", value: v.into(), enabled: true });
+        }
+        // trocar reabre o jogo no mesmo ponto: só depois que dá para gravar o estado
+        let ready = self.frames > min_frames_before_state(&self.core).max(60) && !self.pending_resume;
+        if let Some(c) = self.console.filter(|c| !resolution_steps(*c).is_empty()) {
+            let res = self.resolution(c);
+            items.push(Item { action: Action::Resolution, label: "Resolução", value: resolution_label(c, res).into(), enabled: ready });
+        }
+        if self.console == Some(Console::Ps2) {
+            let ws = self.game.widescreen == Some(true);
+            items.push(Item {
+                action: Action::Widescreen,
+                label: "Widescreen 16:9",
+                value: (if ws { "ligado" } else { "desligado" }).into(),
+                enabled: ready,
+            });
+        }
+        items.push(Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true });
+        items
+    }
+
+    /// Resolução interna em uso: a do jogo, ou a geral do console.
+    fn resolution(&self, c: Console) -> u32 {
+        normalize_resolution(c, self.game.resolution.unwrap_or(self.video.resolution(c)))
+    }
+
+    /// Grava os ajustes deste jogo e reabre no mesmo ponto.
+    fn apply_game_settings(&mut self, msg: &str, el: &ActiveEventLoop) {
+        if let Err(e) = self.game.save(&self.data, &self.stem) {
+            self.status(&format!("Não deu para gravar o ajuste: {e}"));
+            return;
+        }
+        eprintln!("{msg}: reabrindo o jogo no mesmo ponto");
+        self.restart = true;
+        self.quit(el);
     }
 
     fn open_menu(&mut self) {
@@ -354,19 +809,28 @@ impl App {
 
     fn close_menu(&mut self) {
         self.menu.open = false;
+        self.cheevo_view = None;
         self.input.clear();
         self.next_frame = Instant::now();
         self.dirty = true;
     }
 
     fn quit(&mut self, el: &ActiveEventLoop) {
-        self.save_sram();
+        self.save_on_exit();
         el.exit();
     }
 
     fn act(&mut self, a: Action, el: &ActiveEventLoop) {
         match a {
             Action::Resume => self.close_menu(),
+            Action::Cheevos => {
+                // direto da sessão: inclui o progresso medido agora (ex.: "3/10")
+                let p = self.cheevos.as_ref().and_then(|c| c.progress()).or_else(|| self.cheevo_progress.clone());
+                if let Some(p) = p {
+                    self.cheevo_view = Some(menu::CheevoView::new(p));
+                    self.dirty = true;
+                }
+            }
             Action::Save => {
                 self.close_menu();
                 self.save_state();
@@ -385,9 +849,65 @@ impl App {
                 self.save_video();
                 self.dirty = true;
             }
+            Action::Sharp => {
+                self.video.sharp_3d = !self.video.sharp_3d;
+                self.save_video();
+                self.dirty = true;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            Action::Filter => {
+                if let Some(c) = self.console {
+                    let choices = Filter2d::choices(c);
+                    let cur = self.video.filter(c).unwrap_or_default();
+                    let i = choices.iter().position(|f| *f == cur).map_or(0, |i| (i + 1) % choices.len());
+                    if let Some(f) = choices.get(i) {
+                        self.video.set_filter(c, *f);
+                        self.save_video();
+                    }
+                }
+                self.dirty = true;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            Action::PostFx => {
+                self.video.postfx = self.video.postfx.next();
+                self.save_video();
+                self.dirty = true;
+                if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
+            }
+            Action::Ps2Quality => {
+                self.video.ps2_enhanced = !self.video.ps2_enhanced;
+                for (k, v) in ps2_quality(self.video.ps2_enhanced) {
+                    self.core.set_option(k, v);
+                }
+                self.save_video();
+                self.dirty = true;
+            }
+            Action::GbaColor => {
+                self.video.gba_color = !self.video.gba_color;
+                self.core.set_option("mgba_color_correction", gba_color(self.video.gba_color));
+                self.save_video();
+                self.dirty = true;
+            }
             Action::Fullscreen => {
                 self.toggle_fullscreen();
                 self.dirty = true;
+            }
+            Action::Resolution => {
+                if let Some(c) = self.console {
+                    let next = next_resolution(c, self.resolution(c));
+                    self.game.resolution = Some(next);
+                    self.apply_game_settings(&format!("resolução: {}", resolution_label(c, next)), el);
+                }
+            }
+            Action::Widescreen => {
+                self.game.widescreen = Some(self.game.widescreen != Some(true));
+                self.apply_game_settings("widescreen", el);
             }
             Action::Quit => self.quit(el),
         }
@@ -398,6 +918,22 @@ impl App {
         if !self.menu.open {
             if n == Nav::Menu {
                 self.open_menu();
+            }
+            return;
+        }
+        if let Some(v) = self.cheevo_view.as_mut() {
+            match n {
+                Nav::Up | Nav::Down => {
+                    if v.step(if n == Nav::Up { -1 } else { 1 }) {
+                        self.dirty = true;
+                    }
+                }
+                Nav::Back => {
+                    self.cheevo_view = None;
+                    self.dirty = true;
+                }
+                Nav::Menu => self.close_menu(),
+                Nav::Ok => {}
             }
             return;
         }
@@ -417,7 +953,11 @@ impl App {
     }
 
     fn save_state(&mut self) {
-        match self.core.save_state().and_then(|s| Ok(std::fs::write(self.state_path(), s)?)) {
+        if self.frames < min_frames_before_state(&self.core) {
+            self.status("Espere o jogo terminar de abrir para salvar");
+            return;
+        }
+        match self.core.save_state().and_then(|s| Ok(arkan_library::write_atomic(&self.state_path(), &s)?)) {
             Ok(()) => self.status("Estado salvo"),
             Err(e) => self.status(&format!("Não foi possível salvar: {e}")),
         }
@@ -456,7 +996,14 @@ impl App {
             let (cw, ch) = r.size();
             let s = w.scale_factor() as f32;
             let mut c = overlay::Canvas::new(cw, ch);
-            if self.menu.open {
+            if let (true, Some(v)) = (self.menu.open, self.cheevo_view.as_mut()) {
+                let now = SystemTime::now();
+                let when = |t: i64| {
+                    let at = UNIX_EPOCH + Duration::from_secs(t.max(0) as u64);
+                    ago(now.duration_since(at).unwrap_or_default())
+                };
+                menu::draw_cheevos(&mut c, &mut self.fonts, s, v, when);
+            } else if self.menu.open {
                 menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel);
             }
             if let Some((msg, _)) = &self.toast {
@@ -470,6 +1017,10 @@ impl App {
     /// Atalhos do frontend. Retorna `true` se a tecla foi consumida.
     fn hotkey(&mut self, code: KeyCode) -> bool {
         match code {
+            KeyCode::Escape if self.cheevo_view.is_some() => {
+                self.cheevo_view = None;
+                self.dirty = true;
+            }
             KeyCode::Escape if self.menu.open => self.close_menu(),
             KeyCode::Escape => self.open_menu(),
             KeyCode::F2 => self.save_state(),
@@ -492,11 +1043,78 @@ impl App {
         true
     }
 
+    fn draw(&mut self) {
+        let t0 = Instant::now();
+        let (scanlines, filter, post) = (self.scanlines, self.filter(), self.post());
+        if let Some(r) = self.renderer.as_mut() {
+            if let Err(e) = r.render(scanlines, filter, post) {
+                eprintln!("erro ao desenhar: {e:#}");
+            }
+        }
+        if let Some(s) = self.stats.as_mut() {
+            s.drawn += 1;
+            s.draw += t0.elapsed();
+        }
+    }
+
     fn step(&mut self) {
+        let t0 = Instant::now();
+        self.step_inner();
+        let gpu = arkan_libretro::vulkan::take_gpu_wait();
+        if let Some(s) = self.stats.as_mut() {
+            let d = t0.elapsed();
+            // engasgo (mais de 3 frames num só): registra na hora, separando core e GPU
+            if d > self.frame_dt * 3 {
+                eprintln!(
+                    "engasgo: frame {} levou {:.0} ms (core {:.0} ms, esperando a GPU {:.0} ms)",
+                    self.frames,
+                    d.as_secs_f64() * 1000.0,
+                    d.saturating_sub(gpu).as_secs_f64() * 1000.0,
+                    gpu.as_secs_f64() * 1000.0
+                );
+            }
+            // diagnóstico: na primeira vez que a GPU segura um frame, grava o estado daquele
+            // momento para a cena poder ser repetida sem janela (`--headless --resume`)
+            if gpu > Duration::from_millis(25) && !s.diag_saved {
+                s.diag_saved = true;
+                let p = self.dirs.saves.join(format!("{}.gpu.state", self.stem));
+                match self.core.save_state().and_then(|st| Ok(arkan_library::write_atomic(&p, &st)?)) {
+                    Ok(()) => eprintln!("estado do engasgo de GPU gravado em {}", p.display()),
+                    Err(e) => eprintln!("falha ao gravar o estado do engasgo: {e}"),
+                }
+            }
+            s.frames += 1;
+            s.emu += d;
+            s.worst = s.worst.max(d);
+            if d > self.frame_dt {
+                s.slow += 1;
+            }
+        }
+    }
+
+    fn step_inner(&mut self) {
+        self.frames += 1;
+        if self.pending_resume && self.frames > min_frames_before_state(&self.core) {
+            self.pending_resume = false;
+            let res = std::fs::read(self.auto_state_path()).map_err(arkan_libretro::Error::from).and_then(|s| self.core.load_state(&s));
+            match res {
+                Ok(()) => self.status("Continuando de onde parou"),
+                Err(e) => self.status(&format!("Não deu para continuar: {e}")),
+            }
+        }
         self.core.set_analog(self.input.analog());
         self.core.run_frame(self.input.state());
         if let Some(c) = self.cheevos.as_mut() {
             c.frame();
+        } else if let Some(rom) = self.cheevos_rom.take() {
+            self.start_cheevos(&rom);
+        }
+        if self.core.take_timing_changed() {
+            // ex.: jogo PAL (50 fps) depois da BIOS a 59,94: refaz o relógio e o áudio
+            let t = self.core.av().timing;
+            eprintln!("timing novo: {:.3} fps, {:.0} Hz", t.fps, t.sample_rate);
+            self.frame_dt = Duration::from_secs_f64(1.0 / t.fps.max(1.0));
+            self.audio = audio::Audio::new(t.sample_rate);
         }
         self.core.drain_audio(&mut self.audio_buf);
         self.audio.push(&self.audio_buf);
@@ -513,6 +1131,8 @@ impl ApplicationHandler for App {
     /// ainda existe. Liberar depois faz o driver usar uma conexão já fechada e
     /// derruba o processo ao sair.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // Cmd+Q no macOS chega aqui sem passar pelo `quit`: grava os saves mesmo assim.
+        self.save_on_exit();
         self.renderer = None;
         self.window = None;
     }
@@ -588,13 +1208,7 @@ impl ApplicationHandler for App {
                 }
                 self.input.key(code, pressed);
             }
-            WindowEvent::RedrawRequested => {
-                if let Some(r) = self.renderer.as_mut() {
-                    if let Err(e) = r.render(self.scanlines) {
-                        eprintln!("erro ao desenhar: {e:#}");
-                    }
-                }
-            }
+            WindowEvent::RedrawRequested => self.draw(),
             _ => {}
         }
     }
@@ -612,6 +1226,10 @@ impl ApplicationHandler for App {
         if self.menu_at.is_some_and(|t| now >= t) {
             self.menu_at = None;
             self.open_menu();
+            // ARKAN_MENU_CHEEVOS=1: já entra na lista de conquistas (capturas de tela)
+            if std::env::var_os("ARKAN_MENU_CHEEVOS").is_some() {
+                self.act(Action::Cheevos, el);
+            }
         }
         self.cheevo_events();
         if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
@@ -625,13 +1243,20 @@ impl ApplicationHandler for App {
             }
         }
         self.refresh_overlay();
+        if now >= self.next_sram_check {
+            self.next_sram_check = now + SRAM_EVERY;
+            self.flush_sram();
+        }
         if self.menu.open {
             // jogo pausado: só acorda para ler o controle
             el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
             return;
         }
-        // Se o app travou (ex.: janela arrastada), não tenta "correr atrás" dos frames perdidos.
-        if now > self.next_frame + self.frame_dt * 8 {
+        // Atraso de 1-2 frames é recuperado emulando a mais; travadas maiores (o core do PS2
+        // às vezes leva 50-100 ms num frame, ou a janela foi arrastada) só reiniciam o relógio.
+        // Correr atrás delas virava uma rajada de frames acelerados, um soluço mais longo que a
+        // própria travada; o áudio se reajusta sozinho (controle de taxa em audio.rs).
+        if now > self.next_frame + self.frame_dt * 3 {
             self.next_frame = now;
         }
         let mut ran = 0;
@@ -640,12 +1265,111 @@ impl ApplicationHandler for App {
             self.next_frame += self.frame_dt;
             ran += 1;
         }
-        if ran > 0 {
-            if let Some(w) = &self.window {
-                w.request_redraw();
+        if let Some(s) = self.stats.as_mut() {
+            if ran > 1 {
+                s.catchup += ran - 1;
             }
+            s.report();
+        }
+        // Desenha na hora, logo depois de emular. Pedir um redesenho (request_redraw) deixava
+        // o macOS juntar vários pedidos num só: o jogo andava a 60 e a tela mostrava 20-30.
+        if ran > 0 {
+            self.draw();
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+/// Nome da resolução interna (a maioria dos jogos de PS2 desenha 448 linhas; os de PS1, 240).
+fn resolution_label(c: Console, r: u32) -> &'static str {
+    match (c, r) {
+        (Console::Ps2, 8) => "8× · muito pesado",
+        (Console::Ps2, 4) => "4× · acima de 1080p",
+        (Console::Ps2, 2) => "2× · ~900p",
+        (Console::Ps2, _) => "nativa · 448p",
+        (Console::N64, 4) => "4× · 960p, pesado",
+        (_, 5) => "5× · acima de 1080p",
+        (_, 4) => "4× · ~960p",
+        (_, 3) => "3× · 720p",
+        (_, 2) => "2× · 480p",
+        _ => "nativa · 240p",
+    }
+}
+
+/// Console de um core, pelo nome do arquivo ou o que o core informa.
+/// Opções do PS2 que o ajuste "texturas nítidas" troca: filtro anisotrópico 16× (chão e
+/// paredes vistos de lado ficam nítidos) e blending de precisão alta (luz, fumaça e
+/// transparências mais fiéis). Na cena das orbs do God of War em 2×: 105 → ~95 fps.
+fn ps2_quality(on: bool) -> [(&'static str, &'static str); 2] {
+    if on {
+        [("pcsx2_anisotropic_filtering", "16x"), ("pcsx2_blending_accuracy", "High")]
+    } else {
+        [("pcsx2_anisotropic_filtering", "disabled"), ("pcsx2_blending_accuracy", "Basic")]
+    }
+}
+
+/// Valor de `mgba_color_correction`: "GBA" imita a tela do aparelho.
+fn gba_color(on: bool) -> &'static str {
+    if on { "GBA" } else { "OFF" }
+}
+
+fn console_of(core: &str) -> Option<Console> {
+    let n = core.to_lowercase();
+    let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
+    if has(&["pcsx2", "ps2"]) {
+        Some(Console::Ps2)
+    } else if has(&["swanstation", "duckstation", "psx"]) {
+        Some(Console::Ps1)
+    } else if has(&["n64", "mupen"]) {
+        Some(Console::N64)
+    } else if has(&["mgba", "gba"]) {
+        Some(Console::Gba)
+    } else if has(&["snes", "bsnes"]) {
+        Some(Console::Snes)
+    } else {
+        None
+    }
+}
+
+/// Medidor de desempenho da janela (`ARKAN_FPS=1`).
+struct Stats {
+    since: Instant,
+    frames: u32,
+    drawn: u32,
+    /// frames emulados a mais numa volta para alcançar o relógio (jogo atrasado)
+    catchup: u32,
+    emu: Duration,
+    draw: Duration,
+    /// frames que levaram mais que o tempo de um frame (engasgos) e o pior deles
+    slow: u32,
+    worst: Duration,
+    /// já gravou o estado do primeiro engasgo de GPU (ver `step`)
+    diag_saved: bool,
+}
+
+impl Stats {
+    fn new() -> Self {
+        Stats { since: Instant::now(), frames: 0, drawn: 0, catchup: 0, emu: Duration::ZERO, draw: Duration::ZERO, slow: 0, worst: Duration::ZERO, diag_saved: false }
+    }
+
+    fn report(&mut self) {
+        let t = self.since.elapsed();
+        if t < Duration::from_secs(5) {
+            return;
+        }
+        let secs = t.as_secs_f64();
+        let ms = |d: Duration, n: u32| d.as_secs_f64() * 1000.0 / n.max(1) as f64;
+        eprintln!(
+            "fps: {:.1} emulados, {:.1} desenhados · emular {:.1} ms/frame, desenhar {:.1} ms (inclui esperar a tela) · {} atrasos · {} frames lentos, pior {:.0} ms",
+            self.frames as f64 / secs,
+            self.drawn as f64 / secs,
+            ms(self.emu, self.frames),
+            ms(self.draw, self.drawn),
+            self.catchup,
+            self.slow,
+            self.worst.as_secs_f64() * 1000.0
+        );
+        *self = Stats { diag_saved: self.diag_saved, ..Stats::new() };
     }
 }
 
@@ -655,6 +1379,7 @@ fn ago(d: Duration) -> String {
         0..=59 => "agora".into(),
         60..=3599 => format!("há {} min", s / 60),
         3600..=86399 => format!("há {} h", s / 3600),
+        86400..=172799 => "ontem".into(),
         _ => format!("há {} dias", s / 86400),
     }
 }

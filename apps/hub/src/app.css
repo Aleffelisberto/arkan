@@ -187,3 +187,50 @@ svg{display:block}
 .opt .val{max-width:55%;overflow:hidden;text-overflow:ellipsis}
 .raform .li{margin-bottom:8px}
 .raform .lab{width:70px;flex:none;font-size:13px;color:var(--dim)}
+
+/* confirmações de dois toques */
+.btn.danger,.li.danger{box-shadow:inset 0 0 0 1px rgba(255,138,138,.6);color:#ff8a8a}
+.btn.danger:focus,.li.danger:focus{box-shadow:0 0 0 3px #ff8a8a}
+.li.danger .v{color:#ff8a8a}
+/* "Começar do início" no cartão de progresso */
+.card .fresh{margin-top:auto;align-self:flex-start}
+.playing .btns{margin-top:18px}
+
+/* ajustes por jogo no cartão de progresso */
+.chk.set{border-radius:6px;padding:2px 6px;margin:-2px -6px;width:calc(100% + 12px)}
+.chk.set:focus{box-shadow:0 0 0 2px #fff;outline:none}
+
+/* conquistas */
+.tag.gold{background:#f2c14e;color:#1a1300}
+.aempty{position:absolute;left:96px;right:96px;top:170px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;z-index:3}
+.aempty h2{font:500 24px Geist;letter-spacing:-.01em}
+.aempty p{color:var(--dim);max-width:460px}
+.agames{position:absolute;left:96px;width:330px;top:150px;bottom:56px;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;gap:6px;padding:6px;margin-left:-6px;z-index:3}
+.agames::-webkit-scrollbar,.alist::-webkit-scrollbar{display:none}
+.ag{display:flex;gap:12px;align-items:center;width:100%;padding:10px;border-radius:10px;text-align:left;background:rgba(255,255,255,.04)}
+.ag.on{background:rgba(255,255,255,.11)}
+.ag:focus{box-shadow:0 0 0 3px #fff;outline:none}
+.ag img,.ag .ph{width:52px;height:52px;border-radius:6px;flex:none;object-fit:cover;background:#1a1a20}
+.ag .t{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.ag b{font-weight:500;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag small{font:400 11px 'Geist Mono';color:var(--dim)}
+.bar{display:block;height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}
+.bar i{display:block;height:100%;background:#f2c14e;border-radius:2px}
+.alist{position:absolute;left:452px;right:96px;top:150px;bottom:56px;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;gap:6px;padding:6px;z-index:3}
+.ahead{display:flex;align-items:center;gap:14px;margin:0 0 8px}
+.ahead h2{font:500 20px Geist;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ahead span{font:400 12px 'Geist Mono';color:var(--dim);white-space:nowrap}
+.ahead .btn{margin-left:auto}
+.ac{display:flex;gap:14px;align-items:center;padding:10px 14px 10px 10px;border-radius:10px;background:rgba(255,255,255,.04)}
+.ac:focus{box-shadow:0 0 0 3px #fff;outline:none}
+.ac img{width:56px;height:56px;border-radius:6px;flex:none;background:#1a1a20}
+.ac:not(.got){opacity:.62}
+.ac:not(.got) img{filter:grayscale(1)}
+.ac.got{background:linear-gradient(90deg,rgba(242,193,78,.12),rgba(255,255,255,.04) 60%)}
+.ac .t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.ac .t b{font-weight:500;font-size:14px}
+.ac .t small{font-size:12.5px;color:var(--dim);line-height:1.35}
+.ac .m{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:none}
+.ac .m b{font:500 12.5px 'Geist Mono'}
+.ac.got .m b{color:#f2c14e}
+.ac .m small{font:400 11px 'Geist Mono';color:var(--dim)}

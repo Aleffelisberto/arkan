@@ -14,18 +14,39 @@ pub enum Nav {
     Menu,
 }
 
+/// Como os direcionais do teclado e do controle chegam ao console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Só direcional (SNES, GBA, PS1): o analógico esquerdo também aperta o direcional.
+    Digital,
+    /// N64: setas e analógico esquerdo viram o analógico do console.
+    Analog,
+    /// PS2 (DualShock 2): analógicos e direcional separados, como no controle de verdade.
+    DualAnalog,
+}
+
 pub struct Input {
+    /// tecla → botões do joypad (mapeamento do usuário, `controls.json`)
+    keymap: Vec<(KeyCode, u32)>,
+    /// botão do controle → botões do joypad
+    #[cfg(feature = "gamepad")]
+    padmap: Vec<(gilrs::Button, u32)>,
+    /// Analógico esquerdo usado como cima/baixo no menu (com histerese, à parte do joypad:
+    /// no N64 e no PS2 o analógico não aperta o direcional).
+    stick_nav: i8,
     keys: u16,
     pad: u16,
     nav: Vec<Nav>,
-    /// Consoles com analógico (N64): setas e analógico esquerdo viram o analógico
-    /// do console, em vez do direcional.
-    analog_mode: bool,
+    mode: Mode,
     /// Setas (cima, baixo, esquerda, direita) e I/K/J/L (analógico direito) no teclado.
     arrows: [bool; 4],
     ijkl: [bool; 4],
     /// Eixos do controle: esquerdo x/y, direito x/y (-1..1, y para cima).
     axes: [f32; 4],
+    /// Direcional que chega como eixo (hat) em vez de 4 botões (controles HID genéricos, como
+    /// o GameSir Nova Lite no modo Android): x e y em -1, 0 ou 1 (y para cima).
+    #[cfg(feature = "gamepad")]
+    hat: (i8, i8),
     #[cfg(feature = "gamepad")]
     gilrs: Option<gilrs::Gilrs>,
 }
@@ -38,36 +59,121 @@ fn set(bits: &mut u16, button: u32, on: bool) {
     }
 }
 
-fn map_key(code: KeyCode) -> Option<u32> {
-    Some(match code {
-        KeyCode::ArrowUp => J::UP,
-        KeyCode::ArrowDown => J::DOWN,
-        KeyCode::ArrowLeft => J::LEFT,
-        KeyCode::ArrowRight => J::RIGHT,
-        KeyCode::KeyZ => J::B,
-        KeyCode::KeyX => J::A,
-        KeyCode::KeyA => J::Y,
-        KeyCode::KeyS => J::X,
-        KeyCode::KeyQ => J::L,
-        KeyCode::KeyW => J::R,
-        KeyCode::KeyE => J::L2,
-        KeyCode::KeyR => J::R2,
-        KeyCode::Enter => J::START,
-        KeyCode::ShiftRight | KeyCode::Backspace => J::SELECT,
+/// Botão libretro pelo nome usado no `controls.json`.
+fn button_id(name: &str) -> Option<u32> {
+    Some(match name {
+        "up" => J::UP,
+        "down" => J::DOWN,
+        "left" => J::LEFT,
+        "right" => J::RIGHT,
+        "b" => J::B,
+        "a" => J::A,
+        "y" => J::Y,
+        "x" => J::X,
+        "l" => J::L,
+        "r" => J::R,
+        "l2" => J::L2,
+        "r2" => J::R2,
+        "l3" => J::L3,
+        "r3" => J::R3,
+        "start" => J::START,
+        "select" => J::SELECT,
         _ => return None,
     })
 }
 
+/// Teclas que podem ser mapeadas (os nomes do winit são os de `KeyboardEvent.code`).
+/// F1–F12 e Esc ficam de fora: são os atalhos do Arkan.
+const KEYS: &[KeyCode] = {
+    use KeyCode::*;
+    &[
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV,
+        KeyW, KeyX, KeyY, KeyZ, Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, ArrowUp, ArrowDown,
+        ArrowLeft, ArrowRight, Enter, Space, Backspace, Tab, ShiftLeft, ShiftRight, ControlLeft, ControlRight, AltLeft, AltRight,
+        Comma, Period, Slash, Semicolon, Quote, BracketLeft, BracketRight, Minus, Equal, Backquote, Backslash, Numpad0, Numpad1,
+        Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, NumpadEnter, NumpadAdd, NumpadSubtract,
+        NumpadMultiply, NumpadDivide, NumpadDecimal,
+    ]
+};
+
+fn key_by_name(name: &str) -> Option<KeyCode> {
+    KEYS.iter().copied().find(|k| format!("{k:?}") == name)
+}
+
+#[cfg(feature = "gamepad")]
+fn pad_by_name(name: &str) -> Option<gilrs::Button> {
+    use gilrs::Button::*;
+    [
+        South, East, West, North, LeftTrigger, RightTrigger, LeftTrigger2, RightTrigger2, LeftThumb, RightThumb, Start, Select, DPadUp,
+        DPadDown, DPadLeft, DPadRight, Mode,
+    ]
+    .into_iter()
+    .find(|b| format!("{b:?}") == name)
+}
+
+const DPAD: [u32; 4] = [J::UP, J::DOWN, J::LEFT, J::RIGHT];
+
+/// Posição de um eixo do direcional: -1, 0 ou 1.
+#[cfg(feature = "gamepad")]
+fn hat_dir(v: f32) -> i8 {
+    if v > 0.5 {
+        1
+    } else if v < -0.5 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Botões que soltam e apertam quando um eixo do direcional vai de `old` para `new`
+/// (`neg` é o lado -1, `pos` o +1).
+#[cfg(feature = "gamepad")]
+fn hat_changes(old: i8, new: i8, neg: gilrs::Button, pos: gilrs::Button) -> Vec<(gilrs::Button, bool)> {
+    let side = |d: i8| if d < 0 { neg } else { pos };
+    let mut out = Vec::new();
+    if old != new {
+        if old != 0 {
+            out.push((side(old), false));
+        }
+        if new != 0 {
+            out.push((side(new), true));
+        }
+    }
+    out
+}
+
+fn warn_unknown<T>(what: &str, name: &str) -> Option<T> {
+    eprintln!("controles: {what} \"{name}\" desconhecido, ignorado");
+    None
+}
+
 impl Input {
-    pub fn new(analog_mode: bool) -> Self {
+    pub fn new(mode: Mode, controls: &arkan_library::controls::Controls) -> Self {
+        let keymap = controls
+            .keyboard
+            .iter()
+            .filter_map(|(b, k)| Some((key_by_name(k).or_else(|| warn_unknown("tecla", k))?, button_id(b)?)))
+            .collect();
+        #[cfg(feature = "gamepad")]
+        let padmap = controls
+            .gamepad
+            .iter()
+            .filter_map(|(b, p)| Some((pad_by_name(p).or_else(|| warn_unknown("botão", p))?, button_id(b)?)))
+            .collect();
         Self {
+            keymap,
+            #[cfg(feature = "gamepad")]
+            padmap,
+            stick_nav: 0,
             keys: 0,
             pad: 0,
             nav: Vec::new(),
-            analog_mode,
+            mode,
             arrows: [false; 4],
             ijkl: [false; 4],
             axes: [0.0; 4],
+            #[cfg(feature = "gamepad")]
+            hat: (0, 0),
             #[cfg(feature = "gamepad")]
             gilrs: match gilrs::Gilrs::new() {
                 Ok(g) => {
@@ -85,98 +191,122 @@ impl Input {
     }
 
     pub fn key(&mut self, code: KeyCode, pressed: bool) {
-        let arrow = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].iter().position(|k| *k == code);
-        if let Some(i) = arrow {
-            self.arrows[i] = pressed;
-            if self.analog_mode {
-                return;
+        let buttons: Vec<u32> = self.keymap.iter().filter(|(k, _)| *k == code).map(|(_, b)| *b).collect();
+        for b in &buttons {
+            // N64: as teclas do direcional movem o analógico do console
+            if let Some(i) = DPAD.iter().position(|d| d == b) {
+                self.arrows[i] = pressed;
+                if self.mode == Mode::Analog {
+                    continue;
+                }
             }
+            set(&mut self.keys, *b, pressed);
         }
-        if let Some(i) = [KeyCode::KeyI, KeyCode::KeyK, KeyCode::KeyJ, KeyCode::KeyL].iter().position(|k| *k == code) {
-            self.ijkl[i] = pressed;
-            return;
-        }
-        if let Some(b) = map_key(code) {
-            set(&mut self.keys, b, pressed);
+        // I J K L: analógico direito, se não estiverem mapeadas para um botão
+        if buttons.is_empty() {
+            if let Some(i) = [KeyCode::KeyI, KeyCode::KeyK, KeyCode::KeyJ, KeyCode::KeyL].iter().position(|k| *k == code) {
+                self.ijkl[i] = pressed;
+            }
         }
     }
 
     /// Lê os eventos pendentes dos controles. Chamar uma vez por iteração do loop.
     pub fn poll_gamepads(&mut self) {
         #[cfg(feature = "gamepad")]
-        if let Some(g) = &mut self.gilrs {
+        {
             use gilrs::{Axis, Button, EventType};
+            let Some(g) = &mut self.gilrs else { return };
+            // (evento, Select segurado, Start segurado, nome do controle)
+            let mut events = Vec::new();
             while let Some(ev) = g.next_event() {
-                match ev.event {
-                    EventType::ButtonPressed(b, _) | EventType::ButtonReleased(b, _) => {
-                        let on = matches!(ev.event, EventType::ButtonPressed(..));
-                        if on {
-                            let select_held = self.pad & (1 << J::SELECT) != 0;
-                            let start_held = self.pad & (1 << J::START) != 0;
-                            match b {
-                                Button::DPadUp => self.nav.push(Nav::Up),
-                                Button::DPadDown => self.nav.push(Nav::Down),
-                                Button::South => self.nav.push(Nav::Ok),
-                                Button::East => self.nav.push(Nav::Back),
-                                Button::Mode => self.nav.push(Nav::Menu),
-                                Button::Start if select_held => self.nav.push(Nav::Menu),
-                                Button::Select if start_held => self.nav.push(Nav::Menu),
-                                _ => {}
-                            }
+                let gp = g.gamepad(ev.id);
+                events.push((ev.event, gp.is_pressed(Button::Select), gp.is_pressed(Button::Start), gp.name().to_string()));
+            }
+            for (event, select_held, start_held, name) in events {
+                match event {
+                    EventType::ButtonPressed(b, _) => self.pad_button(b, true, select_held, start_held),
+                    EventType::ButtonReleased(b, _) => self.pad_button(b, false, select_held, start_held),
+                    // direcional como eixo: vira os mesmos 4 botões
+                    EventType::AxisChanged(Axis::DPadX, v, _) => {
+                        let x = hat_dir(v);
+                        let old = std::mem::replace(&mut self.hat.0, x);
+                        for (b, on) in hat_changes(old, x, Button::DPadLeft, Button::DPadRight) {
+                            self.pad_button(b, on, select_held, start_held);
                         }
-                        let id = match b {
-                            Button::South => J::B,
-                            Button::East => J::A,
-                            Button::West => J::Y,
-                            Button::North => J::X,
-                            Button::LeftTrigger => J::L,
-                            Button::RightTrigger => J::R,
-                            Button::LeftTrigger2 => J::L2,
-                            Button::RightTrigger2 => J::R2,
-                            Button::LeftThumb => J::L3,
-                            Button::RightThumb => J::R3,
-                            Button::Start => J::START,
-                            Button::Select => J::SELECT,
-                            Button::DPadUp => J::UP,
-                            Button::DPadDown => J::DOWN,
-                            Button::DPadLeft => J::LEFT,
-                            Button::DPadRight => J::RIGHT,
-                            _ => continue,
-                        };
-                        set(&mut self.pad, id, on);
+                    }
+                    EventType::AxisChanged(Axis::DPadY, v, _) => {
+                        let y = hat_dir(v);
+                        let old = std::mem::replace(&mut self.hat.1, y);
+                        for (b, on) in hat_changes(old, y, Button::DPadDown, Button::DPadUp) {
+                            self.pad_button(b, on, select_held, start_held);
+                        }
                     }
                     EventType::AxisChanged(Axis::RightStickX, v, _) => self.axes[2] = v,
                     EventType::AxisChanged(Axis::RightStickY, v, _) => self.axes[3] = v,
                     EventType::AxisChanged(Axis::LeftStickX, v, _) => {
                         self.axes[0] = v;
-                        if !self.analog_mode {
+                        if self.mode == Mode::Digital {
                             set(&mut self.pad, J::LEFT, v < -0.5);
                             set(&mut self.pad, J::RIGHT, v > 0.5);
                         }
                     }
                     EventType::AxisChanged(Axis::LeftStickY, v, _) => {
                         self.axes[1] = v;
-                        let (was_up, was_down) = (self.pad & (1 << J::UP) != 0, self.pad & (1 << J::DOWN) != 0);
-                        if v > 0.5 && !was_up {
-                            self.nav.push(Nav::Up);
+                        // Um passo por empurrão: só conta de novo depois de voltar ao centro (< 0,3).
+                        let dir = if v > 0.5 {
+                            1
+                        } else if v < -0.5 {
+                            -1
+                        } else if v.abs() < 0.3 {
+                            0
+                        } else {
+                            self.stick_nav
+                        };
+                        if dir != self.stick_nav {
+                            match dir {
+                                1 => self.nav.push(Nav::Up),
+                                -1 => self.nav.push(Nav::Down),
+                                _ => {}
+                            }
+                            self.stick_nav = dir;
                         }
-                        if v < -0.5 && !was_down {
-                            self.nav.push(Nav::Down);
-                        }
-                        if !self.analog_mode {
+                        if self.mode == Mode::Digital {
                             set(&mut self.pad, J::UP, v > 0.5);
                             set(&mut self.pad, J::DOWN, v < -0.5);
                         }
                     }
-                    EventType::Connected => eprintln!("controle conectado: {}", g.gamepad(ev.id).name()),
+                    EventType::Connected => eprintln!("controle conectado: {name}"),
                     EventType::Disconnected => {
                         eprintln!("controle desconectado");
                         self.pad = 0;
                         self.axes = [0.0; 4];
+                        self.hat = (0, 0);
                     }
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// Um botão do controle (físico ou do direcional em eixo): menu do Arkan e joypad.
+    #[cfg(feature = "gamepad")]
+    fn pad_button(&mut self, b: gilrs::Button, on: bool, select_held: bool, start_held: bool) {
+        use gilrs::Button;
+        if on {
+            // Start + Select pelos botões físicos, seja qual for o mapeamento
+            match b {
+                Button::DPadUp => self.nav.push(Nav::Up),
+                Button::DPadDown => self.nav.push(Nav::Down),
+                Button::South => self.nav.push(Nav::Ok),
+                Button::East => self.nav.push(Nav::Back),
+                Button::Mode => self.nav.push(Nav::Menu),
+                Button::Start if select_held => self.nav.push(Nav::Menu),
+                Button::Select if start_held => self.nav.push(Nav::Menu),
+                _ => {}
+            }
+        }
+        for id in self.padmap.iter().filter(|(p, _)| *p == b).map(|(_, id)| *id).collect::<Vec<_>>() {
+            set(&mut self.pad, id, on);
         }
     }
 
@@ -207,7 +337,7 @@ impl Input {
         };
         let dead = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
         let pick = |pad: (f32, f32), kb: (f32, f32)| if pad != (0.0, 0.0) { pad } else { kb };
-        let left_kb = if self.analog_mode { keys(&self.arrows) } else { (0.0, 0.0) };
+        let left_kb = if self.mode == Mode::Analog { keys(&self.arrows) } else { (0.0, 0.0) };
         let (lx, ly) = pick((dead(self.axes[0]), -dead(self.axes[1])), left_kb);
         let (rx, ry) = pick((dead(self.axes[2]), -dead(self.axes[3])), keys(&self.ijkl));
         let q = |v: f32| (v.clamp(-1.0, 1.0) * MAX) as i16;
@@ -217,5 +347,23 @@ impl Input {
     /// Estado das portas 1 e 2 (teclado e controle somados na porta 1).
     pub fn state(&self) -> [u16; 2] {
         [self.keys | self.pad, 0]
+    }
+}
+
+#[cfg(all(test, feature = "gamepad"))]
+mod tests {
+    use super::*;
+    use gilrs::Button::{DPadDown as D, DPadUp as U};
+
+    #[test]
+    fn hat_axis_becomes_buttons() {
+        assert_eq!(hat_dir(1.0), 1);
+        assert_eq!(hat_dir(-0.9), -1);
+        assert_eq!(hat_dir(0.2), 0);
+        assert!(hat_changes(1, 1, D, U).is_empty());
+        assert_eq!(hat_changes(0, 1, D, U), vec![(U, true)]);
+        assert_eq!(hat_changes(1, 0, D, U), vec![(U, false)]);
+        // de cima direto para baixo: solta um e aperta o outro
+        assert_eq!(hat_changes(1, -1, D, U), vec![(U, false), (D, true)]);
     }
 }

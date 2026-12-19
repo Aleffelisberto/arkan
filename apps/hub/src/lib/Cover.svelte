@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // capas que já falharam: o card aparece direto com a arte, sem tentar e piscar de novo
+  const bad = new Set<string>()
+</script>
+
 <script lang="ts">
   import { thumb, type Game, type ThumbKind } from './api'
   import { art } from './art'
@@ -18,18 +23,21 @@
   const fallback = $derived(failed ? art(game.id + (kind === 'Named_Boxarts' ? '' : ':' + kind), w, h) : '')
 
   $effect(() => {
-    src
-    failed = false
+    failed = bad.has(src)
     loaded = false
   })
+  function fail() {
+    bad.add(src)
+    failed = true
+  }
 </script>
 
 <div class="cv {fit}" class:pixel={kind !== 'Named_Boxarts'}>
   {#if failed}
     {@html fallback}
   {:else}
-    {#if fit === 'box'}<img class="blur" class:on={loaded} {src} alt="" draggable="false" />{/if}
-    <img class="main" class:on={loaded} {src} alt="" draggable="false" onload={() => (loaded = true)} onerror={() => (failed = true)} />
+    {#if fit === 'box'}<img class="blur" class:on={loaded} {src} alt="" draggable="false" loading="lazy" decoding="async" />{/if}
+    <img class="main" loading="lazy" decoding="async" class:on={loaded} {src} alt="" draggable="false" onload={() => (loaded = true)} onerror={fail} />
   {/if}
 </div>
 

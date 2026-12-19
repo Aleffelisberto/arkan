@@ -73,6 +73,11 @@ export function snd(name: Sfx) {
   SFX[name](AC!.currentTime + 0.01)
 }
 
+/** Contexto de áudio compartilhado com a música de fundo (null se o navegador não tiver). */
+export function audioCtx(): AudioContext | null {
+  return init() ? AC : null
+}
+
 export const sfxOn = () => on
 export function setSfx(v: boolean) {
   on = v

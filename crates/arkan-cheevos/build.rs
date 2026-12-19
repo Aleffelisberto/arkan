@@ -8,11 +8,17 @@ fn main() {
     build
         .include(root.join("include"))
         .include(root.join("src"))
+        // libretro.h mínimo, pedido pelo rc_libretro.c
+        .include("csrc")
         .define("RC_CLIENT_SUPPORTS_HASH", None)
         .warnings(false);
-    // Fica de fora: integração com o RAIntegration (só Windows), clientes externos
-    // e o rc_libretro (o Arkan lê a memória do core por conta própria).
-    let skip = ["rc_client_raintegration.c", "rc_client_external.c", "rc_libretro.c"];
+    // mesmo macOS mínimo do Rust (11.0): sem isso o C sai para a versão do SDK e o linker avisa
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none() {
+        build.flag("-mmacosx-version-min=11.0");
+    }
+    // Fica de fora: integração com o RAIntegration (só Windows) e clientes externos.
+    // O rc_libretro.c entra: é o mesmo mapeamento de memória que o RetroArch usa.
+    let skip = ["rc_client_raintegration.c", "rc_client_external.c"];
     for dir in ["src", "src/rapi", "src/rcheevos", "src/rhash"] {
         for entry in std::fs::read_dir(root.join(dir)).expect("pasta da rcheevos") {
             let p = entry.unwrap().path();
@@ -22,6 +28,9 @@ fn main() {
             }
         }
     }
+    build.file("csrc/hash.c");
+    build.file("csrc/award.c");
     build.compile("rcheevos");
     println!("cargo:rerun-if-changed=rcheevos");
+    println!("cargo:rerun-if-changed=csrc");
 }

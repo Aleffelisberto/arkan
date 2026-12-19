@@ -1,0 +1,75 @@
+diff --git a/libretro/libretro_core_options.h b/libretro/libretro_core_options.h
+index 7c50e25..87435c8 100644
+--- a/libretro/libretro_core_options.h
++++ b/libretro/libretro_core_options.h
+@@ -640,6 +640,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
+       },
+       "enabled"
+    },
++   {
++      "pcsx2_autoflush_runs",
++      "Video > Auto Flush Runs (Arkan)",
++      "Auto Flush Runs (Arkan)",
++      "A batch whose primitives read what earlier ones of it drew is drawn run by run, the framebuffer copy refreshed before each. Disabled, the batch is drawn at once from one copy, as PCSX2 without auto flush does. Each refresh breaks the render pass, which MoltenVK (macOS) pays dearly for: God of War's red orbs run at half speed with it on.",
++      NULL,
++      "video",
++      {
++         { "enabled", NULL },
++         { "disabled", NULL },
++         { NULL, NULL },
++      },
++      "enabled"
++   },
+    {
+       "pcsx2_pcrtc_screen_offsets",
+       "Video > PCRTC Screen Offsets",
+diff --git a/libretro/main.c b/libretro/main.c
+index 3261793..e2459e9 100644
+--- a/libretro/main.c
++++ b/libretro/main.c
+@@ -44,6 +44,9 @@
+ #include "../pcsx2/DEV9/ATA/HddCreate.h"
+ #include "../pcsx2/DEV9/ATA/HddImage.h"
+ #include "../pcsx2/CDVD/CDVDnvram.h"
++
++/* pcsx2/GS/Renderers/HW/GSRendererHWDrawPrims.c */
++extern bool lrps2_autoflush_runs;
+ #include "../pcsx2/MTVU.h"
+ #include "../pcsx2/Counters.h"
+ #include "../pcsx2/COP0.h"
+@@ -894,6 +897,10 @@ static void check_variables(bool first_run)
+ 				updated = true;
+ 		}
+ 
++		var.key = "pcsx2_autoflush_runs";
++		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
++			lrps2_autoflush_runs = strcmp(var.value, "disabled") != 0;
++
+ 		var.key = "pcsx2_pcrtc_antiblur";
+ 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+ 		{
+diff --git a/pcsx2/GS/Renderers/HW/GSRendererHWDrawPrims.c b/pcsx2/GS/Renderers/HW/GSRendererHWDrawPrims.c
+index 9f8cf5f..e3ea0c6 100644
+--- a/pcsx2/GS/Renderers/HW/GSRendererHWDrawPrims.c
++++ b/pcsx2/GS/Renderers/HW/GSRendererHWDrawPrims.c
+@@ -39,6 +39,9 @@
+ #include "../../gs_cvt.h"
+ #include "../../gs_rect.h"
+ 
++/* pcsx2_autoflush_runs (libretro/main.c) */
++bool lrps2_autoflush_runs = true;
++
+ #define HWP_EQ_Z (1u << 18)
+ /* GSShader::PS_AFAIL */
+ #define HWP_PS_AFAIL_KEEP 0
+@@ -860,7 +863,9 @@ void gs_hw_draw_prims(gs_renderer_hw* r, gs_tc_target* rt, gs_tc_target* ds, gs_
+ 	 * target in place behind a barrier a group of runs: a batch reading
+ 	 * its own pixels in place sees every earlier write as it is, one
+ 	 * reading anything else read it before the batch. */
+-	if (gs->m_af_seg_count && (h->m_runs_copy.dst || h->m_runs_direct))
++	/* (the copy taken once for the whole batch, without its refreshes,
++	 * when the auto flush runs are off: pcsx2_autoflush_runs) */
++	if (gs->m_af_seg_count && (h->m_runs_direct || (h->m_runs_copy.dst && lrps2_autoflush_runs)))
+ 		gs_hw_render_runs(r);
+ 	else
+ 		dev->m_ops->render_hw(dev, (struct GSHWDrawConfig*)(void*)conf);

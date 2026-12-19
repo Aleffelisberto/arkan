@@ -1,6 +1,6 @@
 // Cliente das rotas do arkan-hub. No app Tauri estas funções viram `invoke(...)`.
 
-export type Console = 'SNES' | 'PS1' | 'N64' | 'GBA'
+export type Console = 'SNES' | 'PS1' | 'PS2' | 'N64' | 'GBA'
 
 export interface Game {
   id: string
@@ -17,29 +17,116 @@ export interface Game {
   seconds: number
   has_save: boolean
   has_state: boolean
+  /** há um estado gravado ao sair: dá para continuar de onde parou */
+  has_resume: boolean
+  /** ajustes só deste jogo; null segue o geral */
+  /** `resolution`: múltiplo da nativa (passos em State.resolution_steps); widescreen só no PS2 */
+  settings: { resolution: number | null; widescreen: boolean | null }
+  /** conquistas do RetroAchievements já vistas neste jogo (null se nunca carregou) */
+  cheevos: { unlocked: number; total: number } | null
+}
+
+export interface Achievement {
+  id: number
+  title: string
+  description: string
+  points: number
+  badge: string
+  badge_locked: string
+  /** segundos desde 1970; 0 = bloqueada */
+  unlocked: number
+  progress?: string
+  rarity: number
+}
+
+export interface CheevoGame {
+  stem: string
+  /** id do jogo na biblioteca, se ainda estiver lá */
+  game: string | null
+  console: Console | null
+  thumb: string | null
+  system: string | null
+  title: string
+  image: string
+  game_id: number
+  unlocked: number
+  total: number
+  points: number
+  points_total: number
+  updated: number
+  achievements: Achievement[]
+}
+
+export interface Achievements {
+  /** feitas sem internet, ainda não enviadas */
+  pending: number
+  user: { username: string; score: number } | null
+  games: CheevoGame[]
+}
+
+export type Controls = { keyboard: Record<string, string>; gamepad: Record<string, string> }
+
+export interface SyncState {
+  dir: string | null
+  last: number
+  pulled: number
+  pushed: number
+  error: string | null
 }
 
 export interface State {
   folders: string[]
   games: Game[]
   playing: { id: string; title: string; for: number } | null
+  /** um jogo está abrindo (baixando o emulador, extraindo) */
+  launching: boolean
   core_ready: boolean
   error: string | null
+  /** muda a cada erro novo: a interface avisa uma vez só */
+  error_seq: number
+  controls: Controls
+  sync: SyncState
   video: Video
   data_dir: string
   version: string
   ra: { username: string; score: number } | null
   cores: Record<Console, boolean>
+  /** resoluções internas de cada console que tem o ajuste (as mesmas do menu do jogo) */
+  resolution_steps: Partial<Record<Console, number[]>>
   /** jogos que apareceram sozinhos nas pastas; avisar quando seq muda */
   added: { seq: number; titles: string[] }
   ps1_bios: string | null
+  ps2_bios: string | null
+  /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */
+  vulkan: boolean
 }
 
 export interface Video {
   scanlines: boolean
   fullscreen: boolean
   scale: number
+  /** resolução interna do PS2: 1 (nativa), 2, 4 ou 8 */
+  ps2_resolution: number
+  /** resolução interna do PS1: 1 (nativa, software) a 5; acima de 1 desenha pela GPU */
+  ps1_resolution: number
+  /** resolução interna do N64: 1 (nativa, software), 2 ou 4; acima de 1 desenha pela GPU */
+  n64_resolution: number
+  /** consoles 3D: redimensiona com bicúbico nítido em vez de repetir o pixel */
+  sharp_3d: boolean
+  /** como o SNES e o GBA chegam à tela; crt só no SNES, lcd só no GBA */
+  snes_filter: Filter2d
+  gba_filter: Filter2d
+  /** GBA: cores da tela do aparelho (mGBA) */
+  gba_color: boolean
+  /** consoles 3D: pós-processamento do Arkan (FXAA; com realce de cor em aacolor) */
+  postfx: PostFx
+  /** PS2: filtro anisotrópico 16× e blending de precisão alta */
+  ps2_enhanced: boolean
 }
+
+export type PostFx = 'off' | 'aa' | 'aacolor'
+
+export type Filter2d = 'pixel' | 'smooth' | 'crt' | 'lcd'
 
 export interface Suggestion {
   path: string
@@ -49,19 +136,77 @@ export interface Suggestion {
   titles: string[]
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, body === undefined ? {} : {
+// Token desta execução do hub: vem embutido no index.html e vai em todo POST, para que
+// outros sites abertos no navegador não consigam mandar comandos ao hub.
+let TOKEN = document.querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content ?? ''
+
+// O hub gera um token novo a cada execução: se ele reiniciou com a janela aberta, a página
+// busca o index.html de novo (mesma origem) para pegar o token atual.
+async function renewToken(): Promise<boolean> {
+  try {
+    const html = await (await fetch('/', { cache: 'no-store' })).text()
+    const t = new DOMParser().parseFromString(html, 'text/html').querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content
+    if (!t || t === TOKEN) return false
+    TOKEN = t
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function send(path: string, body?: unknown): Promise<Response> {
+  return fetch(path, body === undefined ? {} : {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Arkan-Token': TOKEN },
     body: JSON.stringify(body),
   })
-  const j = await r.json()
-  if (!r.ok) throw new Error(j.error ?? `erro ${r.status}`)
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  let r: Response
+  try {
+    r = await send(path, body)
+    if (r.status === 403 && body !== undefined && (await renewToken())) r = await send(path, body)
+  } catch {
+    throw new Error('o hub não está respondendo')
+  }
+  let j: any = null
+  try {
+    j = await r.json()
+  } catch {
+    // resposta sem JSON (servidor reiniciando, proxy): cai no erro abaixo
+  }
+  if (!r.ok || j === null) throw new Error(j?.error ?? `erro ${r.status}`)
   return j as T
+}
+
+/** Controle lido pelo próprio hub (mesmos nomes de botão do controls.json; stick com y para cima). */
+export interface HubPad {
+  name: string | null
+  pressed: string[]
+  stick: [number, number]
+}
+
+/** Último estado do controle lido pelo hub, atualizado por `watchHubPad`. */
+export let hubPad: HubPad = { name: null, pressed: [], stick: [0, 0] }
+
+/** Pergunta ao hub pelo controle várias vezes por segundo (menos quando a janela está sem foco). */
+export function watchHubPad() {
+  const tick = async () => {
+    try {
+      const r = await fetch('/api/pad', { cache: 'no-store' })
+      if (r.ok) hubPad = await r.json()
+    } catch {
+      hubPad = { name: null, pressed: [], stick: [0, 0] }
+    }
+    setTimeout(tick, document.hasFocus() ? 30 : 400)
+  }
+  tick()
 }
 
 export const api = {
   state: () => call<State>('/api/state'),
+  achievements: () => call<Achievements>('/api/achievements'),
   suggest: () => call<Suggestion[]>('/api/suggest'),
   addFolder: (path: string) => call<{ found: number; new: string[]; state: State }>('/api/folders', { path }),
   removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),
@@ -70,15 +215,22 @@ export const api = {
   clearLibrary: () => call<State>('/api/library/clear', {}),
   raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
   raLogout: () => call<State>('/api/ra/logout', {}),
-  launch: (id: string) => call<State>('/api/launch', { id }),
+  launch: (id: string, resume = false) => call<State>('/api/launch', { id, resume }),
+  stop: () => call<State>('/api/stop', {}),
+  setGame: (id: string, s: { resolution?: number | null; widescreen?: boolean | null }) => call<State>('/api/game', { id, ...s }),
+  setControls: (c: Controls | { reset: true }) => call<State>('/api/controls', c),
+  setSync: (path: string | null) => call<State>('/api/sync', { path }),
+  syncNow: () => call<State>('/api/sync/now', {}),
 }
 
-// Artes do libretro-thumbnails (sem chave). O servidor thumbnails.libretro.com
-// anda instável, então usamos o espelho oficial no GitHub.
+// Artes do libretro-thumbnails (sem chave), pelo hub: ele baixa do espelho no GitHub uma
+// vez e guarda no disco, então a biblioteca abre sem internet e sem refazer os pedidos.
 export type ThumbKind = 'Named_Boxarts' | 'Named_Titles' | 'Named_Snaps'
 export function thumb(g: Game, kind: ThumbKind): string {
   const repo = g.system.replace(/ /g, '_')
-  return `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/${kind}/${encodeURIComponent(g.thumb)}.png`
+  // v: muda quando o cache antigo do navegador deve ser ignorado (2: symlinks do repositório)
+  const q = new URLSearchParams({ repo, kind, name: g.thumb, v: '2' })
+  return `/api/cover?${q}`
 }
 
 export function playtime(s: number): { big: string; unit: string } {

@@ -6,8 +6,55 @@ use arkan_libretro::Frame;
 use std::sync::Arc;
 use winit::window::Window;
 
+/// Como o frame do core é esticado até a janela (ver `blit.wgsl`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    /// o texel mais próximo
+    Pixel,
+    /// bicúbico com realce (consoles 3D)
+    Sharp,
+    /// pixels iguais com a borda suavizada (2D)
+    Smooth,
+    /// TV de tubo
+    Crt,
+    /// tela LCD de portátil
+    Lcd,
+}
+
+impl Filter {
+    fn mode(self) -> f32 {
+        match self {
+            Filter::Pixel => 0.0,
+            Filter::Sharp => 1.0,
+            Filter::Smooth => 2.0,
+            Filter::Crt => 3.0,
+            Filter::Lcd => 4.0,
+        }
+    }
+}
+
+/// Pós-processamento na resolução do jogo (ver `post.wgsl`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Post {
+    pub fxaa: bool,
+    /// realce de cor; 0 desliga
+    pub vibrance: f32,
+}
+
+/// Destino do pós-processamento, do tamanho do frame do core.
+struct PostTarget {
+    view: wgpu::TextureView,
+    /// lê o frame do core (passe de pós-processamento)
+    src: wgpu::BindGroup,
+    /// lê o resultado (passe que estica até a tela)
+    out: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+}
+
 struct FrameTexture {
     texture: wgpu::Texture,
+    view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
@@ -20,6 +67,10 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
+    post_pipeline: wgpu::RenderPipeline,
+    linear_sampler: wgpu::Sampler,
+    post_params: wgpu::Buffer,
+    post: Option<PostTarget>,
     /// Menu e avisos por cima do jogo; `None` quando não há nada para mostrar.
     overlay: Option<FrameTexture>,
     layout: wgpu::BindGroupLayout,
@@ -119,7 +170,7 @@ impl Renderer {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let make = |name: &str, src: &str, blend: Option<wgpu::BlendState>| {
+        let make = |name: &str, src: &str, blend: Option<wgpu::BlendState>, format: wgpu::TextureFormat| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -137,7 +188,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: "fs_main",
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: config.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -146,8 +197,21 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = make("blit", include_str!("blit.wgsl"), None);
-        let overlay_pipeline = make("overlay", include_str!("overlay.wgsl"), Some(wgpu::BlendState::ALPHA_BLENDING));
+        let pipeline = make("blit", include_str!("blit.wgsl"), None, config.format);
+        let overlay_pipeline = make("overlay", include_str!("overlay.wgsl"), Some(wgpu::BlendState::ALPHA_BLENDING), config.format);
+        let post_pipeline = make("post", include_str!("post.wgsl"), None, tex_format);
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let post_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nearest"),
@@ -158,7 +222,7 @@ impl Renderer {
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -170,6 +234,10 @@ impl Renderer {
             config,
             pipeline,
             overlay_pipeline,
+            post_pipeline,
+            linear_sampler,
+            post_params,
+            post: None,
             overlay: None,
             layout,
             sampler,
@@ -247,7 +315,39 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: self.params.as_entire_binding() },
             ],
         });
-        FrameTexture { texture, bind_group, width, height }
+        FrameTexture { texture, view, bind_group, width, height }
+    }
+
+    /// Textura intermediária do pós-processamento, refeita quando o frame muda de tamanho.
+    fn ensure_post_target(&mut self) {
+        let Some(f) = self.frame.as_ref() else { return };
+        if self.post.as_ref().is_none_or(|p| p.width != f.width || p.height != f.height) {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("post"),
+                size: wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.tex_format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let group = |label: &str, src: &wgpu::TextureView, sampler: &wgpu::Sampler, params: &wgpu::Buffer| {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                        wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                    ],
+                })
+            };
+            let src = group("post src", &f.view, &self.linear_sampler, &self.post_params);
+            let out = group("post out", &view, &self.sampler, &self.params);
+            self.post = Some(PostTarget { view, src, out, width: f.width, height: f.height });
+        }
     }
 
     /// Maior retângulo com a proporção do jogo que cabe na janela, centralizado.
@@ -261,7 +361,8 @@ impl Renderer {
         (((ww - w) / 2.0).floor(), ((wh - h) / 2.0).floor(), w.floor(), h.floor())
     }
 
-    pub fn render(&mut self, scanlines: bool) -> Result<()> {
+    /// Desenha o último frame, pós-processado com `post` (se houver) e esticado com `filter`.
+    pub fn render(&mut self, scanlines: bool, filter: Filter, post: Option<Post>) -> Result<()> {
         let output = match self.surface.get_current_texture() {
             Ok(o) => o,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -274,12 +375,40 @@ impl Renderer {
         let view = output.texture.create_view(&Default::default());
 
         if let Some(t) = &self.frame {
-            let p = [if scanlines { 1.0f32 } else { 0.0 }, t.height as f32, 0.0, 0.0];
+            let (_, _, w, h) = self.viewport();
+            let linear = if self.config.format.is_srgb() { 1.0 } else { 0.0 };
+            let p = [if scanlines { 1.0f32 } else { 0.0 }, t.height as f32, filter.mode(), 0.75, w, h, linear, 0.0];
             let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
             self.queue.write_buffer(&self.params, 0, &bytes);
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // pós-processamento: frame do core → textura intermediária, na resolução do jogo
+        let mut use_post = false;
+        if let Some(p) = post.filter(|p| p.fxaa || p.vibrance > 0.0) {
+            let linear = if self.tex_format.is_srgb() { 1.0f32 } else { 0.0 };
+            let v = [if p.fxaa { 1.0f32 } else { 0.0 }, p.vibrance, linear, 0.0];
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            self.queue.write_buffer(&self.post_params, 0, &bytes);
+            self.ensure_post_target();
+            if let (Some(t), Some(_)) = (&self.post, &self.frame) {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("post"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &t.view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.post_pipeline);
+                pass.set_bind_group(0, &t.src, &[]);
+                pass.draw(0..3, 0..1);
+                use_post = true;
+            }
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blit"),
@@ -297,7 +426,11 @@ impl Renderer {
                 if w >= 1.0 && h >= 1.0 {
                     pass.set_viewport(x, y, w, h, 0.0, 1.0);
                     pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, &t.bind_group, &[]);
+                    let group = match &self.post {
+                        Some(p) if use_post => &p.out,
+                        _ => &t.bind_group,
+                    };
+                    pass.set_bind_group(0, group, &[]);
                     pass.draw(0..3, 0..1);
                 }
             }
