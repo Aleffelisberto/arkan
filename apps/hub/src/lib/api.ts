@@ -1,6 +1,6 @@
 // Cliente das rotas do arkan-hub. No app Tauri estas funções viram `invoke(...)`.
 
-export type Console = 'SNES' | 'PS1' | 'N64' | 'GBA'
+export type Console = 'SNES' | 'PS1' | 'PS2' | 'N64' | 'GBA'
 
 export interface Game {
   id: string
@@ -17,14 +17,32 @@ export interface Game {
   seconds: number
   has_save: boolean
   has_state: boolean
+  /** há um estado gravado ao sair: dá para continuar de onde parou */
+  has_resume: boolean
+}
+
+export type Controls = { keyboard: Record<string, string>; gamepad: Record<string, string> }
+
+export interface SyncState {
+  dir: string | null
+  last: number
+  pulled: number
+  pushed: number
+  error: string | null
 }
 
 export interface State {
   folders: string[]
   games: Game[]
   playing: { id: string; title: string; for: number } | null
+  /** um jogo está abrindo (baixando o emulador, extraindo) */
+  launching: boolean
   core_ready: boolean
   error: string | null
+  /** muda a cada erro novo: a interface avisa uma vez só */
+  error_seq: number
+  controls: Controls
+  sync: SyncState
   video: Video
   data_dir: string
   version: string
@@ -33,12 +51,17 @@ export interface State {
   /** jogos que apareceram sozinhos nas pastas; avisar quando seq muda */
   added: { seq: number; titles: string[] }
   ps1_bios: string | null
+  ps2_bios: string | null
+  /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */
+  vulkan: boolean
 }
 
 export interface Video {
   scanlines: boolean
   fullscreen: boolean
   scale: number
+  /** resolução interna do PS2: 1 (nativa), 2, 4 ou 8 */
+  ps2_resolution: number
 }
 
 export interface Suggestion {
@@ -49,14 +72,28 @@ export interface Suggestion {
   titles: string[]
 }
 
+// Token desta execução do hub: vem embutido no index.html e vai em todo POST, para que
+// outros sites abertos no navegador não consigam mandar comandos ao hub.
+const TOKEN = document.querySelector<HTMLMetaElement>('meta[name="arkan-token"]')?.content ?? ''
+
 async function call<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, body === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const j = await r.json()
-  if (!r.ok) throw new Error(j.error ?? `erro ${r.status}`)
+  let r: Response
+  try {
+    r = await fetch(path, body === undefined ? {} : {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Arkan-Token': TOKEN },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    throw new Error('o hub não está respondendo')
+  }
+  let j: any = null
+  try {
+    j = await r.json()
+  } catch {
+    // resposta sem JSON (servidor reiniciando, proxy): cai no erro abaixo
+  }
+  if (!r.ok || j === null) throw new Error(j?.error ?? `erro ${r.status}`)
   return j as T
 }
 
@@ -70,15 +107,20 @@ export const api = {
   clearLibrary: () => call<State>('/api/library/clear', {}),
   raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
   raLogout: () => call<State>('/api/ra/logout', {}),
-  launch: (id: string) => call<State>('/api/launch', { id }),
+  launch: (id: string, resume = false) => call<State>('/api/launch', { id, resume }),
+  stop: () => call<State>('/api/stop', {}),
+  setControls: (c: Controls | { reset: true }) => call<State>('/api/controls', c),
+  setSync: (path: string | null) => call<State>('/api/sync', { path }),
+  syncNow: () => call<State>('/api/sync/now', {}),
 }
 
-// Artes do libretro-thumbnails (sem chave). O servidor thumbnails.libretro.com
-// anda instável, então usamos o espelho oficial no GitHub.
+// Artes do libretro-thumbnails (sem chave), pelo hub: ele baixa do espelho no GitHub uma
+// vez e guarda no disco, então a biblioteca abre sem internet e sem refazer os pedidos.
 export type ThumbKind = 'Named_Boxarts' | 'Named_Titles' | 'Named_Snaps'
 export function thumb(g: Game, kind: ThumbKind): string {
   const repo = g.system.replace(/ /g, '_')
-  return `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/${kind}/${encodeURIComponent(g.thumb)}.png`
+  const q = new URLSearchParams({ repo, kind, name: g.thumb })
+  return `/api/cover?${q}`
 }
 
 export function playtime(s: number): { big: string; unit: string } {

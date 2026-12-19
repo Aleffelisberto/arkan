@@ -10,6 +10,7 @@
 
 pub mod ffi;
 mod pixel;
+pub mod vulkan;
 
 pub use pixel::PixelFormat;
 
@@ -35,6 +36,8 @@ pub enum Error {
     BadPath(PathBuf),
     #[error("já existe um core ativo nesta thread")]
     Busy,
+    #[error("renderização por hardware: {0}")]
+    Hw(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -89,6 +92,20 @@ impl From<ffi::retro_game_geometry> for Geometry {
             aspect_ratio: g.aspect_ratio,
         }
     }
+}
+
+/// Uma região do mapa de memória que o core declarou (`SET_MEMORY_MAPS`), no formato do
+/// libretro. Os ponteiros valem enquanto o jogo estiver carregado.
+#[derive(Clone, Debug)]
+pub struct MemoryDescriptor {
+    pub flags: u64,
+    pub ptr: *mut u8,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,8 +169,12 @@ struct Ctx {
     save_dir: CString,
     av_update: Option<AvInfo>,
     geometry_update: Option<Geometry>,
-    /// Opções do core definidas pelo Arkan (chave, valor); o resto fica no padrão do core.
-    options: Vec<(CString, CString)>,
+    /// Pedido de renderização por hardware (`SET_HW_RENDER`); só Vulkan.
+    hw: Option<ffi::retro_hw_render_callback>,
+    /// Interface de negociação do contexto Vulkan, se o core mandou uma.
+    negotiation: *const vulkan::Negotiation,
+    /// Mapa de memória declarado pelo core (para o RetroAchievements).
+    memory_maps: Vec<MemoryDescriptor>,
 }
 
 thread_local! {
@@ -163,11 +184,39 @@ thread_local! {
 /// Acesso ao contexto a partir de um callback. Nunca entra em pânico:
 /// um pânico atravessando a fronteira C abortaria o processo.
 fn with_ctx<R>(f: impl FnOnce(&mut Ctx) -> R) -> Option<R> {
-    CTX.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(f)))
+    let r = CTX.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(f)));
+    if r.is_none() && ACTIVE_CORES.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        // O core chamou um callback de outra thread: o estado é por thread e se perderia calado.
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("aviso: o core chamou o frontend de outra thread; a chamada foi ignorada");
+        }
+    }
+    r
 }
+
+/// Opções do core: as que o Arkan fixa e os padrões que o core declarou. Os ponteiros
+/// devolvidos no GET_VARIABLE apontam para estas CStrings: só são trocadas quando o core
+/// redeclara as opções ou outro core é carregado.
+#[derive(Default)]
+struct Options {
+    set: Vec<(CString, CString)>,
+    defaults: Vec<(CString, CString)>,
+}
+
+static OPTIONS: std::sync::Mutex<Options> = std::sync::Mutex::new(Options { set: Vec::new(), defaults: Vec::new() });
+
+fn set_defaults(defaults: Vec<(CString, CString)>) -> bool {
+    OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).defaults = defaults;
+    true
+}
+
+/// Quantos cores estão carregados no processo (para distinguir "outra thread" de "nenhum core").
+static ACTIVE_CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
     use ffi::*;
+
     match cmd {
         ENV_GET_CAN_DUPE => {
             if data.is_null() {
@@ -214,7 +263,11 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 return false;
             }
             let key = CStr::from_ptr(var.key);
-            let found = with_ctx(|c| c.options.iter().find(|(k, _)| k.as_c_str() == key).map(|(_, v)| v.as_ptr())).flatten();
+            // Global, não por thread: o ParaLLEl PS2 lê opções das threads de trabalho dele.
+            let found = {
+                let o = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+                o.set.iter().chain(o.defaults.iter()).find(|(k, _)| k.as_c_str() == key).map(|(_, v)| v.as_ptr())
+            };
             match found {
                 Some(v) => {
                     var.value = v;
@@ -244,19 +297,195 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
             let g = Geometry::from(*(data as *const retro_game_geometry));
             with_ctx(|c| c.geometry_update = Some(g)).is_some()
         }
-        ENV_SET_INPUT_DESCRIPTORS
-        | ENV_SET_CONTROLLER_INFO
-        | ENV_SET_VARIABLES
-        | ENV_SET_SUPPORT_NO_GAME
-        | ENV_SET_PERFORMANCE_LEVEL
-        | ENV_SET_MEMORY_MAPS => true,
+        ENV_SET_HW_RENDER => {
+            if data.is_null() {
+                return false;
+            }
+            let cb = &mut *(data as *mut retro_hw_render_callback);
+            if cb.context_type != RETRO_HW_CONTEXT_VULKAN || !vulkan::available() {
+                return false;
+            }
+            cb.get_current_framebuffer = Some(hw_current_framebuffer);
+            cb.get_proc_address = Some(hw_proc_address);
+            let cb = *cb;
+            with_ctx(|c| c.hw = Some(cb)).is_some()
+        }
+        ENV_GET_PREFERRED_HW_RENDER => {
+            if data.is_null() {
+                return false;
+            }
+            *(data as *mut c_uint) = RETRO_HW_CONTEXT_VULKAN;
+            vulkan::available()
+        }
+        ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT => {
+            if data.is_null() {
+                return false;
+            }
+            let n = &mut *(data as *mut retro_hw_render_context_negotiation_interface);
+            n.interface_version = if n.interface_type == RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN {
+                RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION
+            } else {
+                0
+            };
+            true
+        }
+        ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE => {
+            let n = data as *const vulkan::Negotiation;
+            if n.is_null() || (*n).interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN {
+                return false;
+            }
+            with_ctx(|c| c.negotiation = n).is_some()
+        }
+        ENV_GET_HW_RENDER_INTERFACE => {
+            if data.is_null() {
+                return false;
+            }
+            match vulkan::active() {
+                Some(vk) => {
+                    *(data as *mut *const c_void) = vk.interface();
+                    true
+                }
+                None => false,
+            }
+        }
+        ENV_SET_HW_SHARED_CONTEXT => true,
+        ENV_GET_LOG_INTERFACE => {
+            if data.is_null() {
+                return false;
+            }
+            *(data as *mut *const c_void) = arkan_log_printf as *const c_void;
+            true
+        }
+        ENV_GET_CORE_OPTIONS_VERSION => {
+            if data.is_null() {
+                return false;
+            }
+            *(data as *mut c_uint) = 2;
+            true
+        }
+        ENV_SET_VARIABLES => {
+            // "Descrição; padrão|outro|..." — o padrão é o primeiro valor
+            let mut defaults = Vec::new();
+            let mut v = data as *const retro_variable;
+            while !v.is_null() && !(*v).key.is_null() {
+                if !(*v).value.is_null() {
+                    let text = CStr::from_ptr((*v).value).to_string_lossy();
+                    if let Some(first) = text.split_once("; ").and_then(|(_, vals)| vals.split('|').next()) {
+                        if let Ok(val) = CString::new(first) {
+                            defaults.push((CStr::from_ptr((*v).key).to_owned(), val));
+                        }
+                    }
+                }
+                v = v.add(1);
+            }
+            set_defaults(defaults)
+        }
+        ENV_SET_CORE_OPTIONS => !data.is_null() && set_defaults_v1(data as *const retro_core_option_definition),
+        ENV_SET_CORE_OPTIONS_INTL => {
+            !data.is_null() && set_defaults_v1((*(data as *const retro_core_options_intl)).us)
+        }
+        ENV_SET_CORE_OPTIONS_V2 => !data.is_null() && set_defaults_v2(data as *const retro_core_options_v2),
+        ENV_SET_CORE_OPTIONS_V2_INTL => {
+            !data.is_null() && set_defaults_v2((*(data as *const retro_core_options_v2_intl)).us)
+        }
+        ENV_SET_CORE_OPTIONS_DISPLAY | ENV_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK => true,
+        ENV_SET_MEMORY_MAPS => {
+            if data.is_null() {
+                return false;
+            }
+            let map = &*(data as *const retro_memory_map);
+            let mut out = Vec::new();
+            if !map.descriptors.is_null() {
+                for d in std::slice::from_raw_parts(map.descriptors, map.num_descriptors as usize) {
+                    out.push(MemoryDescriptor {
+                        flags: d.flags,
+                        ptr: d.ptr as *mut u8,
+                        offset: d.offset,
+                        start: d.start,
+                        select: d.select,
+                        disconnect: d.disconnect,
+                        len: d.len,
+                        addrspace: (!d.addrspace.is_null()).then(|| lossy(d.addrspace)),
+                    });
+                }
+            }
+            with_ctx(|c| c.memory_maps = out).is_some()
+        }
+        ENV_SET_INPUT_DESCRIPTORS | ENV_SET_CONTROLLER_INFO | ENV_SET_SUPPORT_NO_GAME | ENV_SET_PERFORMANCE_LEVEL => true,
         _ => false,
     }
 }
 
+extern "C" {
+    /// `csrc/log.c`: formata a mensagem do core e chama `arkan_log_line`.
+    fn arkan_log_printf(level: c_uint, fmt: *const c_char, ...);
+}
+
+/// Mensagens do core. Por padrão só avisos e erros; `ARKAN_LOG=debug` mostra tudo.
+#[no_mangle]
+unsafe extern "C" fn arkan_log_line(level: c_uint, msg: *const c_char) {
+    static MIN: std::sync::OnceLock<c_uint> = std::sync::OnceLock::new();
+    let min = *MIN.get_or_init(|| match std::env::var("ARKAN_LOG").as_deref() {
+        Ok("debug") => 0,
+        Ok("info") => 1,
+        _ => 2,
+    });
+    if level < min || msg.is_null() {
+        return;
+    }
+    let tag = ["debug", "info", "aviso", "erro"].get(level as usize).copied().unwrap_or("?");
+    eprint!("[core {tag}] {}", CStr::from_ptr(msg).to_string_lossy());
+}
+
+unsafe extern "C" fn hw_current_framebuffer() -> usize {
+    0
+}
+
+unsafe extern "C" fn hw_proc_address(_sym: *const c_char) -> *const c_void {
+    std::ptr::null()
+}
+
+/// Padrão de uma opção: `default_value`, ou o primeiro valor da lista.
+unsafe fn option_default(key: *const c_char, values: &[ffi::retro_core_option_value], default: *const c_char) -> Option<(CString, CString)> {
+    let val = if default.is_null() { values.first()?.value } else { default };
+    (!key.is_null() && !val.is_null()).then(|| (CStr::from_ptr(key).to_owned(), CStr::from_ptr(val).to_owned()))
+}
+
+unsafe fn set_defaults_v1(mut d: *const ffi::retro_core_option_definition) -> bool {
+    let mut defaults = Vec::new();
+    while !d.is_null() && !(*d).key.is_null() {
+        defaults.extend(option_default((*d).key, &(*d).values, (*d).default_value));
+        d = d.add(1);
+    }
+    set_defaults(defaults)
+}
+
+unsafe fn set_defaults_v2(opts: *const ffi::retro_core_options_v2) -> bool {
+    if opts.is_null() {
+        return false;
+    }
+    let mut d = (*opts).definitions;
+    let mut defaults = Vec::new();
+    while !d.is_null() && !(*d).key.is_null() {
+        defaults.extend(option_default((*d).key, &(*d).values, (*d).default_value));
+        d = d.add(1);
+    }
+    set_defaults(defaults)
+}
+
 unsafe extern "C" fn video_refresh(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
-    // NULL = frame repetido; -1 = framebuffer de hardware (não suportado aqui).
-    if data.is_null() || data as usize == usize::MAX || width == 0 || height == 0 {
+    // NULL = frame repetido; -1 = a imagem passada em `set_image` (Vulkan).
+    if data.is_null() || width == 0 || height == 0 {
+        return;
+    }
+    if data as usize == usize::MAX {
+        if let Some(vk) = vulkan::active() {
+            with_ctx(|c| {
+                if vk.readback(width, height, &mut c.frame) {
+                    c.frame_dirty = true;
+                }
+            });
+        }
         return;
     }
     with_ctx(|c| {
@@ -288,6 +517,10 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id
         return 0;
     }
     if device & ffi::RETRO_DEVICE_MASK == ffi::RETRO_DEVICE_ANALOG {
+        // index 2 = botões analógicos (pressão): sem sensor, apertado vale o máximo
+        if index == 2 {
+            return with_ctx(|c| if id < 16 && (c.input[port as usize] >> id) & 1 != 0 { 0x7fff } else { 0 }).unwrap_or(0);
+        }
         // index 0 = analógico esquerdo, 1 = direito; id 0 = x, 1 = y
         if index > 1 || id > 1 {
             return 0;
@@ -406,6 +639,22 @@ unsafe fn lossy(p: *const c_char) -> String {
     }
 }
 
+/// Escreve num temporário ao lado e renomeia por cima.
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_file_name(format!(".{}.{}.tmp", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), std::process::id()));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 fn cstring(p: &Path) -> Result<CString> {
     CString::new(p.to_string_lossy().as_bytes()).map_err(|_| Error::BadPath(p.to_owned()))
 }
@@ -414,6 +663,7 @@ fn install_ctx(dirs: &Dirs) -> Result<()> {
     if CTX.with(|c| c.borrow().is_some()) {
         return Err(Error::Busy);
     }
+    *OPTIONS.lock().unwrap_or_else(|e| e.into_inner()) = Options::default();
     std::fs::create_dir_all(&dirs.system)?;
     std::fs::create_dir_all(&dirs.saves)?;
     let ctx = Ctx {
@@ -427,7 +677,9 @@ fn install_ctx(dirs: &Dirs) -> Result<()> {
         save_dir: cstring(&dirs.saves)?,
         av_update: None,
         geometry_update: None,
-        options: Vec::new(),
+        hw: None,
+        negotiation: std::ptr::null(),
+        memory_maps: Vec::new(),
     };
     CTX.with(|c| *c.borrow_mut() = Some(ctx));
     Ok(())
@@ -447,7 +699,13 @@ pub struct Core {
     av: AvInfo,
     info: CoreInfo,
     _rom_data: Option<Vec<u8>>,
-    _rom_path: CString,
+    _rom_path: Option<CString>,
+    /// Contexto Vulkan e o pedido do core, quando ele renderiza por hardware.
+    hw: Option<(Box<vulkan::Vulkan>, ffi::retro_hw_render_callback)>,
+    /// O core mudou fps ou taxa de áudio desde a última consulta.
+    timing_changed: bool,
+    /// O estado do core é por thread: o `Core` não pode mudar de thread.
+    _not_send: std::marker::PhantomData<*const ()>,
     // Declarado por último: a biblioteca é descarregada depois de tudo acima.
     _lib: Library,
 }
@@ -479,12 +737,18 @@ impl Core {
 
     /// Como [`Core::load`], com opções do core (ex.: `swanstation_GPU_Renderer` = `Software`).
     pub fn load_with_options(core_path: &Path, rom_path: &Path, dirs: &Dirs, options: &[(&str, &str)]) -> Result<Core> {
+        Self::load_content(core_path, Some(rom_path), dirs, options)
+    }
+
+    /// Como [`Core::load_with_options`]; sem jogo (`None`), o core sobe sozinho, se aceitar
+    /// (ex.: o menu da BIOS do PS2).
+    pub fn load_content(core_path: &Path, rom_path: Option<&Path>, dirs: &Dirs, options: &[(&str, &str)]) -> Result<Core> {
         install_ctx(dirs)?;
         let opts = options
             .iter()
             .filter_map(|(k, v)| Some((CString::new(*k).ok()?, CString::new(*v).ok()?)))
             .collect();
-        with_ctx(|c| c.options = opts);
+        OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).set = opts;
         let res = unsafe { Self::load_inner(core_path, rom_path) };
         if res.is_err() {
             clear_ctx();
@@ -492,38 +756,89 @@ impl Core {
         res
     }
 
-    unsafe fn load_inner(core_path: &Path, rom_path: &Path) -> Result<Core> {
+    unsafe fn load_inner(core_path: &Path, rom_path: Option<&Path>) -> Result<Core> {
         let lib = Library::new(core_path)?;
         let api = Api::load(&lib)?;
         let v = (api.api_version)();
         if v != ffi::RETRO_API_VERSION {
             return Err(Error::ApiVersion(v));
         }
+        // Tudo o que pode falhar antes do retro_init: um erro depois dele deixaria o core
+        // iniciado (às vezes com threads rodando) e a biblioteca seria descarregada.
+        let rom_path_c = rom_path.map(cstring).transpose()?;
+        let info = api.info(); // retro_get_system_info pode ser chamada antes do init
+        let rom_data = match rom_path {
+            Some(p) if !info.need_fullpath => Some(std::fs::read(p)?),
+            _ => None,
+        };
         api.init();
-        let info = api.info();
-
-        let rom_path_c = cstring(rom_path)?;
-        let rom_data = if info.need_fullpath { None } else { Some(std::fs::read(rom_path)?) };
         let game = ffi::retro_game_info {
-            path: rom_path_c.as_ptr(),
+            path: rom_path_c.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
             data: rom_data.as_ref().map_or(std::ptr::null(), |d| d.as_ptr() as *const c_void),
             size: rom_data.as_ref().map_or(0, Vec::len),
             meta: std::ptr::null(),
         };
-        if !(api.load_game)(&game) {
+        let game_ptr = if rom_path.is_some() { &game as *const ffi::retro_game_info } else { std::ptr::null() };
+        if !(api.load_game)(game_ptr) {
             (api.deinit)();
             return Err(Error::GameRejected);
+        }
+
+        // Renderização por hardware: o contexto nasce depois do load_game e o core é avisado
+        // pelo context_reset, como no RetroArch.
+        let mut hw = None;
+        if let Some((cb, nego)) = with_ctx(|c| c.hw.map(|cb| (cb, c.negotiation))).flatten() {
+            let mut vk = match vulkan::Vulkan::create(nego.as_ref()) {
+                Ok(vk) => vk,
+                Err(e) => {
+                    (api.unload_game)();
+                    (api.deinit)();
+                    return Err(Error::Hw(e));
+                }
+            };
+            vk.activate();
+            if let Some(reset) = cb.context_reset {
+                reset();
+            }
+            hw = Some((vk, cb));
         }
 
         let mut av: ffi::retro_system_av_info = std::mem::zeroed();
         (api.get_system_av_info)(&mut av);
         (api.set_controller_port_device)(0, ffi::RETRO_DEVICE_JOYPAD);
 
-        Ok(Core { api, av: av.into(), info, _rom_data: rom_data, _rom_path: rom_path_c, _lib: lib })
+        ACTIVE_CORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Core {
+            api,
+            av: av.into(),
+            info,
+            _rom_data: rom_data,
+            _rom_path: rom_path_c,
+            hw,
+            timing_changed: false,
+            _not_send: std::marker::PhantomData,
+            _lib: lib,
+        })
     }
 
     pub fn info(&self) -> &CoreInfo {
         &self.info
+    }
+
+    /// `true` uma vez depois que o core mudou fps ou taxa de áudio (ex.: jogo PAL a 50 fps
+    /// depois da BIOS a 59,94): o frontend refaz o relógio e o áudio.
+    pub fn take_timing_changed(&mut self) -> bool {
+        std::mem::take(&mut self.timing_changed)
+    }
+
+    /// Mapa de memória declarado pelo core (`SET_MEMORY_MAPS`), se houver.
+    pub fn memory_maps(&self) -> Vec<MemoryDescriptor> {
+        with_ctx(|c| c.memory_maps.clone()).unwrap_or_default()
+    }
+
+    /// O core renderiza pela GPU (contexto Vulkan do Arkan)?
+    pub fn hardware_rendered(&self) -> bool {
+        self.hw.is_some()
     }
 
     pub fn av(&self) -> AvInfo {
@@ -541,6 +856,7 @@ impl Core {
         unsafe { (self.api.run)() };
         if let Some((av, g)) = with_ctx(|c| (c.av_update.take(), c.geometry_update.take())) {
             if let Some(av) = av {
+                self.timing_changed |= av.timing.fps != self.av.timing.fps || av.timing.sample_rate != self.av.timing.sample_rate;
                 self.av = av;
             }
             if let Some(g) = g {
@@ -612,16 +928,22 @@ impl Core {
         }
     }
 
-    /// Grava a SRAM (o "save" do cartucho) se o jogo tiver uma.
+    /// Grava a SRAM (o "save" do cartucho) se o jogo tiver uma. A escrita é atômica
+    /// (arquivo temporário + rename): uma queda no meio não corrompe o save anterior.
     pub fn save_sram(&mut self, path: &Path) -> Result<bool> {
         match self.sram() {
             Some(mem) => {
                 let data = mem.to_vec();
-                std::fs::write(path, data)?;
+                write_atomic(path, &data)?;
                 Ok(true)
             }
             None => Ok(false),
         }
+    }
+
+    /// Cópia da SRAM, para o frontend saber se ela mudou desde a última gravação.
+    pub fn sram_snapshot(&mut self) -> Option<Vec<u8>> {
+        self.sram().map(|m| m.to_vec())
     }
 
     pub fn load_sram(&mut self, path: &Path) -> Result<bool> {
@@ -642,10 +964,17 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        let hw = self.hw.take();
         unsafe {
+            if let Some(destroy) = hw.as_ref().and_then(|(_, cb)| cb.context_destroy) {
+                destroy();
+            }
             (self.api.unload_game)();
             (self.api.deinit)();
         }
+        // o device é destruído depois que o core soltou tudo o que criou nele
+        drop(hw);
         clear_ctx();
+        ACTIVE_CORES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }

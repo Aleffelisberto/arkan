@@ -3,7 +3,7 @@
 Hub de emuladores para macOS, Linux e Windows: biblioteca bonita, configuração automática
 pelo hardware e navegação completa por controle, do sofá ou da mesa.
 
-A v1 cobre **SNES**, **PS1**, **N64** e **GBA**. O Arkan não distribui jogos: você importa os seus, e o hub
+A v1 cobre **SNES**, **PS1**, **PS2**, **N64** e **GBA**. O Arkan não distribui jogos: você importa os seus, e o hub
 oferece um catálogo de homebrew liberado pelos autores.
 
 > Status: **prova de conceito**. Este repositório ainda não tem o hub (Tauri + Svelte);
@@ -26,7 +26,7 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 
 | Crate | O que faz |
 |---|---|
-| `crates/arkan-libretro` | Carrega um core libretro, roda frames, converte vídeo para RGBA8, coleta áudio, save state e SRAM |
+| `crates/arkan-libretro` | Carrega um core libretro, roda frames, converte vídeo para RGBA8, coleta áudio, save state e SRAM; contexto Vulkan para cores que renderizam pela GPU |
 | `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
 | `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
 | `crates/arkan-hub` | Servidor local que serve a interface no navegador e abre o `arkan-run`. Ponte até o app Tauri |
@@ -45,11 +45,31 @@ cargo build --release -p arkan-run -p arkan-hub   # no Linux sem libasound/libud
 ```
 
 Na primeira vez, adicione uma pasta com jogos (`~/Downloads`, `~/Jogos`...). Os emuladores
-(bsnes no SNES, SwanStation no PS1, ParaLLEl N64 no N64, mGBA no GBA) são baixados do buildbot do libretro no primeiro jogo de cada
-console. Para PS1, deixe a BIOS (ex.: `SCPH1001.BIN`) numa das pastas: o Arkan copia para a pasta de dados. As capas vêm do libretro-thumbnails.
+(bsnes no SNES, SwanStation no PS1, ParaLLEl PS2 no PS2, ParaLLEl N64 no N64, mGBA no GBA) são baixados do buildbot do libretro no primeiro jogo de cada
+console. Para PS1, deixe a BIOS (ex.: `SCPH1001.BIN`) numa das pastas: o Arkan copia para a pasta de dados.
+O mesmo vale para a BIOS do PS2 (o `.bin` de 4 MB). O PS2 renderiza pela GPU com Vulkan: no macOS,
+rode `scripts/macos-vulkan.sh` uma vez (instala o MoltenVK pelo Homebrew e o deixa onde o core procura). As capas vêm do libretro-thumbnails.
 Os dados ficam em `~/.local/share/arkan` (Linux) ou `~/Library/Application Support/arkan` (macOS).
 
-Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB).
+Controles no hub: setas, Enter, Esc, Q/E troca o console; ou controle (A, B, LB/RB). No
+controle, A num campo de texto abre um teclado na tela.
+
+O que o hub faz além de abrir jogos:
+
+- **Continuar de onde parou:** ao sair de um jogo, o Arkan grava um estado (`saves/<jogo>.auto.state`)
+  e o próximo "Continuar" volta exatamente ali. "Começar do início" ignora esse estado.
+- **Remapear botões:** Ajustes › Controles, teclado e controle (`controls.json` na pasta de dados).
+- **Sincronizar saves** entre computadores: Ajustes › Sincronização, com uma pasta que já é
+  sincronizada (Dropbox, iCloud Drive, Syncthing). Leva saves, save states e memory cards do
+  PS2; ao abrir o hub e antes e depois de cada jogo, fica o arquivo mais novo e o outro vai para
+  `sync-backup/`.
+- **Resolução do PS2** (nativa, 2×, 4×, 8×) em Ajustes › Vídeo.
+- **Forçar fechar** um jogo travado, na tela "Jogando".
+- **Capas guardadas no disco** (`covers/`): a biblioteca abre sem internet.
+
+O servidor só escuta em 127.0.0.1 e só aceita comandos da própria página (origem do hub e um
+token aleatório por execução, embutido no `index.html`). Para desenvolver a interface com o Vite:
+`arkan-hub --no-open --token dev` e `ARKAN_TOKEN=dev npm run dev`.
 
 ## Rodando só o runtime
 
@@ -99,6 +119,9 @@ pelo botão central (Guide/PS/Home) ou Start + Select.
 
 O menu do Arkan pausa o jogo e tem continuar, salvar e carregar estado, reiniciar, scanlines,
 tela cheia e sair para o Arkan (gravando o save do cartucho). Trocar de janela também pausa.
+
+Os botões acima são o padrão; dá para trocar no hub (Ajustes › Controles), e o runtime lê
+`controls.json` ao abrir o jogo.
 
 ### Diagnóstico
 

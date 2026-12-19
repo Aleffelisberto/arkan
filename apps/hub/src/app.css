@@ -187,3 +187,11 @@ svg{display:block}
 .opt .val{max-width:55%;overflow:hidden;text-overflow:ellipsis}
 .raform .li{margin-bottom:8px}
 .raform .lab{width:70px;flex:none;font-size:13px;color:var(--dim)}
+
+/* confirmações de dois toques */
+.btn.danger,.li.danger{box-shadow:inset 0 0 0 1px rgba(255,138,138,.6);color:#ff8a8a}
+.btn.danger:focus,.li.danger:focus{box-shadow:0 0 0 3px #ff8a8a}
+.li.danger .v{color:#ff8a8a}
+/* "Começar do início" no cartão de progresso */
+.card .fresh{margin-top:auto;align-self:flex-start}
+.playing .btns{margin-top:18px}

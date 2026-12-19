@@ -28,8 +28,8 @@
   {#if failed}
     {@html fallback}
   {:else}
-    {#if fit === 'box'}<img class="blur" class:on={loaded} {src} alt="" draggable="false" />{/if}
-    <img class="main" class:on={loaded} {src} alt="" draggable="false" onload={() => (loaded = true)} onerror={() => (failed = true)} />
+    {#if fit === 'box'}<img class="blur" class:on={loaded} {src} alt="" draggable="false" loading="lazy" decoding="async" />{/if}
+    <img class="main" loading="lazy" decoding="async" class:on={loaded} {src} alt="" draggable="false" onload={() => (loaded = true)} onerror={() => (failed = true)} />
   {/if}
 </div>
 

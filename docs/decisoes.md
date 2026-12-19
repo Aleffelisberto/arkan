@@ -4,7 +4,7 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Produto
 
-- **Consoles da v1:** SNES, PS1, N64 e GBA.
+- **Consoles da v1:** SNES, PS1, PS2, N64 e GBA.
 - **Jogos:** o Arkan não baixa jogos comerciais. O usuário importa os próprios arquivos
   (identificados por hash contra as listas No-Intro e Redump) e o hub oferece um catálogo
   de homebrew liberado pelos autores.
@@ -50,6 +50,23 @@ Registro das decisões tomadas antes do código, para consulta.
   viram nomes No-Intro ("(USA) (Rev 2)") para achar a capa. A janela usa ~240 linhas como
   base da escala, porque o core declara 480.
 - **GBA:** mGBA (MPL 2.0), sem BIOS (usa a interna).
+- **PS2:** ParaLLEl PS2 (fork do PCSX2) com o renderizador Vulkan. É o único core que
+  recebe a GPU: o Arkan cria a instância e o device Vulkan (aceitando a negociação v1/v2 do
+  libretro), entrega a `retro_hw_render_interface_vulkan` e copia cada frame de volta para
+  a CPU, então janela, menu e scanlines são os mesmos dos outros consoles. A cópia custa
+  pouco (God of War roda a ~97 fps sem janela num M1). No macOS o Vulkan é o MoltenVK, que o
+  core procura em `<executável>/../Frameworks` (o `.app` vai levar ele em `Contents/Frameworks`).
+  O OpenGL do macOS (4.1) não basta para o renderizador OpenGL do PCSX2.
+  - BIOS (`.bin` de 4 MB) em `system/pcsx2/bios`; o core só a usa com a opção `pcsx2_bios`,
+    que o runtime preenche sozinho.
+  - Disco: `.iso`, `.chd`, `.cso`. O `SYSTEM.CNF` diz se `.iso`/`.cue` é PS1 (`BOOT`) ou PS2
+    (`BOOT2`) e dá o código do jogo (SLUS-20946), que vira o id; no `.chd`, a tag `DVD ` dos
+    metadados marca PS2.
+  - Save state só depois de 5 s de jogo: salvar no primeiro segundo do boot trava o core.
+  - Controle: analógicos e direcional separados (DualShock 2).
+- **Opções dos cores:** o Arkan lê os padrões declarados pelos cores (`SET_VARIABLES` e
+  core options v1/v2) e só sobrescreve as que fixa. Antes, toda opção não fixada chegava
+  "vazia" ao core.
 - **Analógico:** setas e analógico esquerdo viram o analógico do console só nos cores de N64;
   no resto continuam como direcional.
 - **Pastas observadas:** o hub confere a cada 3 s uma assinatura das pastas (nome, tamanho e
@@ -77,8 +94,44 @@ Registro das decisões tomadas antes do código, para consulta.
     sistemas e configurações de core permitidos (`rc_libretro_*`).
   - **User-Agent fixo:** `Arkan/<versão> (<SO>) <core>_libretro/<versão> rcheevos/<versão>`.
   - **Conta:** login com senha uma vez no hub; guardamos só usuário e token em
-    `retroachievements.json` (0600) na pasta de dados. Próximo passo: chaveiro do sistema.
-  - **Memória (SNES):** RAM do sistema em 0x000000 e RAM do cartucho em 0x020000, lidas direto
-    do core (`retro_get_memory_data`).
+    `retroachievements.json` (criado já com 0600 e gravado via arquivo temporário + rename) na pasta de dados. Próximo passo: chaveiro do sistema.
+  - **Consoles:** SNES, PS1, N64, GBA e PS2, em modo casual. O console vem da extensão do
+    arquivo (nos discos .cue/.bin, do core: PS2 se for o ParaLLEl PS2).
+  - **Memória:** montada pelo `rc_libretro.c` da própria rcheevos (o mesmo código do
+    RetroArch), a partir do mapa de memória do core (`SET_MEMORY_MAPS`) ou, sem mapa, dos
+    blocos de `retro_get_memory_data`. Assim os endereços batem com os que os autores das
+    conquistas testaram. Se o core não expõe nada, as conquistas ficam desligadas com aviso.
+  - **Hash:** calculado pela rhash numa thread à parte, lendo o arquivo já extraído do zip.
+    Discos .cue/.bin/.iso funcionam com o leitor de CD da rcheevos; .chd, .cso e .pbp ainda
+    não (mostra um aviso em vez de mandar um hash errado).
+  - **Rede:** uma thread por sessão atende as requisições em ordem, com tempo limite (10 s
+    para conectar, 30 s para ler).
   - **Ação pendente:** registrar o Arkan como cliente casual com a RAdmin
     (https://retroachievements.org/messages/create?to=RAdmin), com o User-Agent e o link do projeto.
+
+## Hub: segurança, sincronização e controles
+
+- **Servidor local fechado para outros sites:** qualquer página aberta no navegador consegue
+  mandar pedidos para 127.0.0.1. Por isso o hub confere o `Host` (contra DNS rebinding) e, em
+  todo POST, a origem do próprio hub, o token aleatório da execução (vai num `<meta>` do
+  index.html) e `Content-Type: application/json` (um formulário de outro site não consegue
+  mandar). Arquivos estáticos só com componentes normais de caminho, dentro da pasta da interface.
+- **Capas pelo hub:** `/api/cover` baixa do espelho do libretro-thumbnails no GitHub uma vez e
+  guarda em `covers/` (nome do arquivo é um hash, nunca o nome do jogo). Capa inexistente fica
+  marcada por um dia.
+- **Sincronização de saves:** por pasta, sem servidor nosso. O usuário aponta uma pasta que o
+  Dropbox/iCloud/Syncthing já sincroniza; o Arkan copia `saves/` e os memory cards do PS2 para
+  `<pasta>/arkan/`. Ganha o arquivo mais novo (com 2 s de folga para relógios e sistemas de
+  arquivos); o perdedor local vai para `sync-backup/<data>/`, nunca é apagado. Roda ao abrir o
+  hub, antes de abrir um jogo e depois que ele fecha; nunca com jogo aberto.
+- **Continuar de onde parou:** o runtime grava `saves/<jogo>.auto.state` ao sair (inclusive
+  Cmd+Q) e `--resume` carrega esse estado; no PS2, só depois dos primeiros 300 frames (salvar
+  ou carregar no começo do boot trava o core).
+- **Remapeamento:** `controls.json` com botão libretro → tecla (nomes de `KeyboardEvent.code`,
+  iguais aos do winit) e botão libretro → botão do gilrs. Esc, F1–F12 e o botão central ficam
+  reservados para o Arkan. Na tela, trocar para uma tecla já usada troca as duas de lugar.
+- **PS2 com Play!:** testado e descartado por enquanto: desenha com OpenGL, que o Arkan não
+  oferece (só Vulkan e software).
+- **Pendente:** apresentar o quadro Vulkan direto na wgpu (hoje o quadro do PS2 volta para a
+  CPU a cada frame, o que custa alguns fps em 4× e 8×) e o app Tauri com o MoltenVK em
+  `Contents/Frameworks`.

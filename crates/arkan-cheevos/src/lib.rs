@@ -4,8 +4,12 @@
 //!   `<dados>/retroachievements.json`. O hub faz o login com senha uma vez via
 //!   [`login_with_password`]; o runtime usa só o token.
 //! - [`Session`]: acompanha as conquistas durante o jogo usando o `rc_client`
-//!   da rcheevos. As requisições HTTP rodam em threads; as respostas e os
-//!   eventos são entregues na thread do jogo em [`Session::pump`].
+//!   da rcheevos. O hash do jogo e as requisições HTTP rodam em threads; os
+//!   resultados e os eventos são entregues na thread do jogo em [`Session::pump`].
+//!
+//! Consoles: SNES, PS1, N64, GBA e PS2 ([`Console`]). A memória do console é
+//! montada pelo `rc_libretro.c` da própria rcheevos a partir do que o core
+//! expõe ([`Memory`]), do mesmo jeito que o RetroArch faz.
 //!
 //! O hardcore fica sempre desligado até o Arkan ser aprovado pelo
 //! RetroAchievements (veja docs/decisoes.md).
@@ -15,9 +19,22 @@ mod ffi;
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 const HOST: &str = "https://retroachievements.org";
+
+/// Cliente HTTP único, com tempo limite: sem isso uma rede travada deixaria
+/// requisições (e threads) penduradas para sempre.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .build()
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Conta
@@ -40,17 +57,28 @@ impl Account {
         serde_json::from_slice(&std::fs::read(Self::path(data)).ok()?).ok()
     }
 
-    /// Grava só para o usuário ler (0600 no Linux e no macOS).
+    /// Grava só para o usuário ler (0600 no Linux e no macOS). O arquivo já
+    /// nasce com 0600 (o token nunca fica legível nem por um instante) e é
+    /// trocado de uma vez com rename, então uma queda no meio não o corrompe.
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
+        use std::io::Write;
         std::fs::create_dir_all(data)?;
         let p = Self::path(data);
-        std::fs::write(&p, serde_json::to_vec_pretty(self).expect("serializa"))?;
+        let tmp = p.with_extension("json.tmp");
+        // um temporário velho pode ter outras permissões: o modo só vale na criação
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-        Ok(())
+        let mut f = opts.open(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(self).expect("serializa"))?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &p)
     }
 
     pub fn remove(data: &Path) {
@@ -89,7 +117,8 @@ pub fn login_with_password(username: &str, password: &str) -> Result<Account, St
         softcore_score: Option<u32>,
         error: Option<String>,
     }
-    let resp = ureq::post(&format!("{HOST}/dorequest.php"))
+    let resp = agent()
+        .post(&format!("{HOST}/dorequest.php"))
         .set("User-Agent", &user_agent(None))
         .send_form(&[("r", "login2"), ("u", username), ("p", password)]);
     let body = match resp {
@@ -113,6 +142,156 @@ pub fn login_with_password(username: &str, password: &str) -> Result<Account, St
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Console e memória
+// ---------------------------------------------------------------------------
+
+/// Consoles com conquistas no Arkan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Console {
+    Snes,
+    Ps1,
+    N64,
+    Gba,
+    Ps2,
+}
+
+impl Console {
+    /// Id do console no RetroAchievements.
+    pub fn id(self) -> u32 {
+        match self {
+            Console::Snes => ffi::RC_CONSOLE_SUPER_NINTENDO,
+            Console::Ps1 => ffi::RC_CONSOLE_PLAYSTATION,
+            Console::N64 => ffi::RC_CONSOLE_NINTENDO_64,
+            Console::Gba => ffi::RC_CONSOLE_GAMEBOY_ADVANCE,
+            Console::Ps2 => ffi::RC_CONSOLE_PLAYSTATION_2,
+        }
+    }
+
+    /// Descobre o console pela extensão do arquivo; nos formatos de disco
+    /// comuns a PS1 e PS2 (.cue, .bin, .chd) decide pelo nome do core.
+    pub fn detect(path: &Path, core_name: &str) -> Option<Self> {
+        let ext = path.extension()?.to_string_lossy().to_lowercase();
+        let core = core_name.to_lowercase();
+        let ps2_core = core.contains("ps2") || core.contains("pcsx2");
+        Some(match ext.as_str() {
+            "sfc" | "smc" => Console::Snes,
+            "gba" => Console::Gba,
+            "z64" | "n64" | "v64" => Console::N64,
+            "iso" | "cso" => Console::Ps2,
+            "pbp" => Console::Ps1,
+            "cue" | "bin" | "chd" if ps2_core => Console::Ps2,
+            "cue" | "bin" | "chd" => Console::Ps1,
+            _ => return None,
+        })
+    }
+}
+
+/// Ids de memória do libretro (`retro_get_memory_data`).
+pub const MEMORY_SAVE_RAM: u32 = 0;
+pub const MEMORY_SYSTEM_RAM: u32 = 2;
+pub const MEMORY_VIDEO_RAM: u32 = 3;
+
+/// Um bloco de memória exposto pelo core.
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    pub ptr: *mut u8,
+    pub len: usize,
+}
+
+/// Cópia de `retro_memory_descriptor` (mapa de memória do core).
+#[derive(Clone, Debug)]
+pub struct MemoryDescriptor {
+    pub flags: u64,
+    pub ptr: *mut u8,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: Option<String>,
+}
+
+/// O que o core expõe da memória: blocos por id do libretro
+/// ([`MEMORY_SYSTEM_RAM`], [`MEMORY_SAVE_RAM`]…) e o mapa de memória, se houver.
+/// Os ponteiros precisam valer enquanto a [`Session`] existir.
+#[derive(Clone, Debug, Default)]
+pub struct Memory {
+    pub regions: Vec<(u32, Region)>,
+    pub maps: Vec<MemoryDescriptor>,
+}
+
+thread_local! {
+    // O callback do rc_libretro não tem userdata: a memória em uso fica aqui
+    // só durante o rc_libretro_memory_init (que é síncrono).
+    static CORE_MEMORY: std::cell::Cell<*const Memory> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+unsafe extern "C" fn core_memory_info(id: u32, info: *mut ffi::rc_libretro_core_memory_info_t) {
+    let mem = CORE_MEMORY.with(|c| c.get());
+    let r = mem.as_ref().and_then(|m| m.regions.iter().find(|(i, _)| *i == id)).map(|(_, r)| *r);
+    let (data, size) = match r {
+        Some(r) if !r.ptr.is_null() => (r.ptr, r.len),
+        _ => (std::ptr::null_mut(), 0),
+    };
+    (*info).data = data;
+    (*info).size = size;
+}
+
+/// Monta o espaço de endereços do RetroAchievements para o console com o
+/// `rc_libretro.c` (usa o mapa de memória se o core tiver; senão os blocos).
+/// `None` se nenhuma parte da memória pôde ser mapeada.
+fn map_memory(console: Console, memory: &Memory) -> Option<ffi::rc_libretro_memory_regions_t> {
+    // as strings só precisam viver durante a montagem: o rc_libretro guarda ponteiros da memória, não do mapa
+    let spaces: Vec<Option<CString>> =
+        memory.maps.iter().map(|d| d.addrspace.as_deref().and_then(|s| CString::new(s).ok())).collect();
+    let descs: Vec<ffi::retro_memory_descriptor> = memory
+        .maps
+        .iter()
+        .zip(&spaces)
+        .map(|(d, s)| ffi::retro_memory_descriptor {
+            flags: d.flags,
+            ptr: d.ptr as *mut c_void,
+            offset: d.offset,
+            start: d.start,
+            select: d.select,
+            disconnect: d.disconnect,
+            len: d.len,
+            addrspace: s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        })
+        .collect();
+    let mmap = ffi::retro_memory_map { descriptors: descs.as_ptr(), num_descriptors: descs.len() as std::ffi::c_uint };
+    let mut regions: ffi::rc_libretro_memory_regions_t = unsafe { std::mem::zeroed() };
+    CORE_MEMORY.with(|c| c.set(memory));
+    let ok = unsafe { ffi::rc_libretro_memory_init(&mut regions, &mmap, Some(core_memory_info), console.id()) };
+    CORE_MEMORY.with(|c| c.set(std::ptr::null()));
+    (ok != 0).then_some(regions)
+}
+
+unsafe extern "C" fn on_hash_error(message: *const c_char, _iterator: *const c_void) {
+    eprintln!("rcheevos (hash): {}", cstr(message));
+}
+
+/// Hash do RetroAchievements do arquivo (lê só o necessário: nos discos, o
+/// executável de boot). Pode demorar: chamar fora da thread do jogo.
+pub fn hash_file(console: Console, path: &Path) -> Result<String, String> {
+    let p = path.to_str().and_then(|s| CString::new(s).ok()).ok_or("caminho inválido")?;
+    let mut hash = [0 as c_char; 33];
+    let ok = unsafe { ffi::arkan_rc_hash(hash.as_mut_ptr(), console.id(), p.as_ptr(), Some(on_hash_error)) };
+    if ok == 0 {
+        return Err("não consegui identificar o jogo".into());
+    }
+    Ok(cstr(hash.as_ptr()))
+}
+
+/// Formatos que o leitor de disco da rcheevos não abre (precisariam de um
+/// leitor próprio). Melhor avisar do que mandar um hash errado.
+fn unsupported_format(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    matches!(ext.as_str(), "chd" | "cso" | "pbp").then_some(ext)
+}
+
 // ---------------------------------------------------------------------------
 // Sessão durante o jogo
 // ---------------------------------------------------------------------------
@@ -129,11 +308,12 @@ pub enum Event {
     Error(String),
 }
 
-/// Memória do console exposta pelo core.
-#[derive(Clone, Copy)]
-pub struct Region {
-    pub ptr: *mut u8,
-    pub len: usize,
+struct Job {
+    url: String,
+    post: Option<String>,
+    content_type: String,
+    callback: ffi::rc_client_server_callback_t,
+    data: usize,
 }
 
 struct Reply {
@@ -143,22 +323,24 @@ struct Reply {
     data: usize,
 }
 
+/// Estado acessado pelos callbacks da rcheevos, sempre na thread do jogo.
 struct Inner {
     user_agent: String,
-    /// RAM do sistema e RAM do cartucho, no mapa de memória do SNES do RetroAchievements.
-    wram: Option<Region>,
-    sram: Option<Region>,
-    replies_tx: mpsc::Sender<Reply>,
-    events: Arc<Mutex<Vec<Event>>>,
-    rom_path: CString,
-    rom: Vec<u8>,
+    /// Espaço de endereços do console, montado pelo rc_libretro.
+    regions: ffi::rc_libretro_memory_regions_t,
+    /// Fila para a thread de rede da sessão.
+    jobs: Option<mpsc::Sender<Job>>,
+    events: Vec<Event>,
+    logged_in: bool,
 }
 
 pub struct Session {
     client: *mut ffi::rc_client_t,
     inner: Box<Inner>,
     replies: mpsc::Receiver<Reply>,
-    events: Arc<Mutex<Vec<Event>>>,
+    /// Hash sendo calculado em outra thread; depois, pronto à espera do login.
+    hashing: Option<mpsc::Receiver<Result<String, String>>>,
+    hash: Option<CString>,
 }
 
 fn cstr(p: *const c_char) -> String {
@@ -169,28 +351,21 @@ fn cstr(p: *const c_char) -> String {
     }
 }
 
-unsafe fn inner<'a>(client: *const ffi::rc_client_t) -> &'a mut Inner {
-    &mut *(ffi::rc_client_get_userdata(client) as *mut Inner)
+unsafe fn inner<'a>(client: *const ffi::rc_client_t) -> Option<&'a mut Inner> {
+    (ffi::rc_client_get_userdata(client) as *mut Inner).as_mut()
 }
 
 fn push(client: *const ffi::rc_client_t, e: Event) {
-    unsafe { inner(client) }.events.lock().unwrap().push(e);
+    if let Some(me) = unsafe { inner(client) } {
+        me.events.push(e);
+    }
 }
 
 unsafe extern "C" fn read_memory(address: u32, buffer: *mut u8, num_bytes: u32, client: *mut ffi::rc_client_t) -> u32 {
-    let me = inner(client);
-    let (region, offset) = match address {
-        0x000000..=0x01FFFF => (me.wram, address as usize),
-        0x020000..=0x09FFFF => (me.sram, address as usize - 0x020000),
-        _ => (None, 0),
-    };
-    let Some(r) = region else { return 0 };
-    if offset >= r.len {
-        return 0;
+    match inner(client) {
+        Some(me) => ffi::rc_libretro_memory_read(&me.regions, address, buffer, num_bytes),
+        None => 0,
     }
-    let n = (num_bytes as usize).min(r.len - offset);
-    std::ptr::copy_nonoverlapping(r.ptr.add(offset), buffer, n);
-    n as u32
 }
 
 unsafe extern "C" fn server_call(
@@ -199,18 +374,38 @@ unsafe extern "C" fn server_call(
     callback_data: *mut c_void,
     client: *mut ffi::rc_client_t,
 ) {
-    let me = inner(client);
-    let url = cstr((*request).url);
-    let post = (!(*request).post_data.is_null()).then(|| cstr((*request).post_data));
-    let ctype = cstr((*request).content_type);
-    let ua = me.user_agent.clone();
-    let tx = me.replies_tx.clone();
-    let data = callback_data as usize;
-    std::thread::spawn(move || {
-        let req = ureq::request(if post.is_some() { "POST" } else { "GET" }, &url).set("User-Agent", &ua);
-        let res = match &post {
+    let job = Job {
+        url: cstr((*request).url),
+        post: (!(*request).post_data.is_null()).then(|| cstr((*request).post_data)),
+        content_type: cstr((*request).content_type),
+        callback,
+        data: callback_data as usize,
+    };
+    let sent = inner(client).and_then(|me| me.jobs.as_ref()).is_some_and(|tx| tx.send(job).is_ok());
+    if !sent {
+        // sem thread de rede: responde como erro de rede para a rcheevos não ficar esperando
+        let resp = ffi::rc_api_server_response_t {
+            body: std::ptr::null(),
+            body_length: 0,
+            http_status_code: ffi::RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR,
+        };
+        if let Some(cb) = callback {
+            cb(&resp, callback_data);
+        }
+    }
+}
+
+/// Uma thread de rede por sessão, atendendo em ordem: a rcheevos faz poucas
+/// requisições, e assim nunca há threads sem limite.
+fn network_worker(user_agent: String, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<Reply>) {
+    for job in jobs {
+        let req = agent().request(if job.post.is_some() { "POST" } else { "GET" }, &job.url).set("User-Agent", &user_agent);
+        let res = match &job.post {
             Some(body) => req
-                .set("Content-Type", if ctype.is_empty() { "application/x-www-form-urlencoded" } else { &ctype })
+                .set(
+                    "Content-Type",
+                    if job.content_type.is_empty() { "application/x-www-form-urlencoded" } else { &job.content_type },
+                )
                 .send_string(body),
             None => req.call(),
         };
@@ -219,8 +414,10 @@ unsafe extern "C" fn server_call(
             Err(ureq::Error::Status(code, r)) => (code as i32, r.into_string().unwrap_or_default()),
             Err(_) => (ffi::RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR, String::new()),
         };
-        let _ = tx.send(Reply { body: body.into_bytes(), status, callback, data });
-    });
+        if replies.send(Reply { body: body.into_bytes(), status, callback: job.callback, data: job.data }).is_err() {
+            break; // a sessão acabou
+        }
+    }
 }
 
 unsafe extern "C" fn on_event(event: *const ffi::rc_client_event_t, client: *mut ffi::rc_client_t) {
@@ -263,68 +460,80 @@ unsafe extern "C" fn on_game_loaded(result: i32, error: *const c_char, client: *
     } else {
         push(client, Event::Error(format!("RetroAchievements: {}", cstr(error))));
     }
-    // a ROM só era necessária para calcular o hash
-    inner(client).rom = Vec::new();
 }
 
 unsafe extern "C" fn on_login(result: i32, error: *const c_char, client: *mut ffi::rc_client_t, _ud: *mut c_void) {
-    if result != ffi::RC_OK {
-        let msg = match result {
-            ffi::RC_INVALID_CREDENTIALS | ffi::RC_EXPIRED_TOKEN => "RetroAchievements: entre na conta de novo nos Ajustes do Arkan".into(),
-            _ => format!("RetroAchievements: {}", cstr(error)),
-        };
-        push(client, Event::Error(msg));
+    if result == ffi::RC_OK {
+        // o jogo é carregado no próximo pump, quando o hash também estiver pronto
+        if let Some(me) = inner(client) {
+            me.logged_in = true;
+        }
         return;
     }
-    let me = inner(client);
-    ffi::rc_client_begin_identify_and_load_game(
-        client,
-        ffi::RC_CONSOLE_SUPER_NINTENDO,
-        me.rom_path.as_ptr(),
-        me.rom.as_ptr(),
-        me.rom.len(),
-        Some(on_game_loaded),
-        std::ptr::null_mut(),
-    );
+    let msg = match result {
+        ffi::RC_INVALID_CREDENTIALS | ffi::RC_EXPIRED_TOKEN => "RetroAchievements: entre na conta de novo nos Ajustes do Arkan".into(),
+        _ => format!("RetroAchievements: {}", cstr(error)),
+    };
+    push(client, Event::Error(msg));
 }
 
 impl Session {
-    /// Começa a sessão: login com o token e identificação do jogo pelo conteúdo.
-    /// Só SNES por enquanto. `core` é (nome, versão) do core, para o User-Agent.
-    pub fn start(account: &Account, rom_path: &Path, core: (&str, &str), wram: Option<Region>, sram: Option<Region>) -> Option<Self> {
-        let rom = std::fs::read(rom_path).ok()?;
+    /// Começa a sessão: login com o token e, em paralelo, o hash do jogo.
+    /// `core` é (nome, versão) do core, para o User-Agent; `memory` é lida
+    /// agora e seus ponteiros precisam valer enquanto a sessão existir.
+    /// O erro já vem explicado em português, pronto para mostrar.
+    pub fn start(account: &Account, rom_path: &Path, console: Console, core: (&str, &str), memory: &Memory) -> Result<Self, String> {
+        if let Some(ext) = unsupported_format(rom_path) {
+            return Err(format!("RetroAchievements: conquistas ainda não funcionam com .{ext}"));
+        }
+        // tudo que pode falhar vem antes de criar o cliente C, para não vazá-lo
+        let user = CString::new(account.username.as_str()).map_err(|_| "RetroAchievements: conta inválida")?;
+        let token = CString::new(account.token.as_str()).map_err(|_| "RetroAchievements: conta inválida")?;
+        let path = rom_path.to_path_buf();
+        if path.to_str().is_none() {
+            return Err("RetroAchievements: o caminho do jogo tem caracteres inválidos".into());
+        }
+        let regions = map_memory(console, memory)
+            .ok_or("RetroAchievements: o core não expõe a memória do jogo, conquistas desligadas")?;
+
+        // o hash lê o arquivo (no N64, a ROM inteira): fica fora da thread do jogo
+        let (hash_tx, hashing) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("rcheevos-hash".into())
+            .spawn(move || {
+                let _ = hash_tx.send(hash_file(console, &path));
+            })
+            .map_err(|e| format!("RetroAchievements: {e}"))?;
+
+        let (jobs_tx, jobs) = mpsc::channel();
         let (replies_tx, replies) = mpsc::channel();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let mut inner = Box::new(Inner {
-            user_agent: String::new(),
-            wram,
-            sram,
-            replies_tx,
-            events: events.clone(),
-            rom_path: CString::new(rom_path.to_string_lossy().as_bytes()).ok()?,
-            rom,
-        });
+        let mut inner = Box::new(Inner { user_agent: String::new(), regions, jobs: Some(jobs_tx), events: Vec::new(), logged_in: false });
         unsafe {
             let client = ffi::rc_client_create(Some(read_memory), Some(server_call));
             if client.is_null() {
-                return None;
+                return Err("RetroAchievements: não foi possível iniciar".into());
             }
             ffi::rc_client_set_userdata(client, &mut *inner as *mut Inner as *mut c_void);
             let mut clause = [0 as c_char; 64];
             ffi::rc_client_get_user_agent_clause(client, clause.as_mut_ptr(), clause.len());
             inner.user_agent = format!("{} {}", user_agent(Some(core)), cstr(clause.as_ptr()));
+            let ua = inner.user_agent.clone();
+            // a partir daqui a sessão é dona do cliente: qualquer saída passa pelo Drop
+            let session = Self { client, inner, replies, hashing: Some(hashing), hash: None };
+            if let Err(e) = std::thread::Builder::new().name("rcheevos-net".into()).spawn(move || network_worker(ua, jobs, replies_tx)) {
+                return Err(format!("RetroAchievements: {e}"));
+            }
             ffi::rc_client_enable_logging(client, ffi::RC_CLIENT_LOG_LEVEL_WARN, Some(on_log));
             ffi::rc_client_set_event_handler(client, Some(on_event));
             ffi::rc_client_set_hardcore_enabled(client, 0);
-            let user = CString::new(account.username.as_str()).ok()?;
-            let token = CString::new(account.token.as_str()).ok()?;
+            // a rcheevos copia usuário e token para a requisição antes de voltar
             ffi::rc_client_begin_login_with_token(client, user.as_ptr(), token.as_ptr(), Some(on_login), std::ptr::null_mut());
-            eprintln!("RetroAchievements: {} · {}", account.username, inner.user_agent);
-            Some(Self { client, inner, replies, events })
+            eprintln!("RetroAchievements: {} · {:?} · {}", account.username, console, session.inner.user_agent);
+            Ok(session)
         }
     }
 
-    /// Entrega as respostas HTTP prontas e devolve os eventos novos.
+    /// Entrega as respostas HTTP e o hash prontos e devolve os eventos novos.
     pub fn pump(&mut self) -> Vec<Event> {
         while let Ok(r) = self.replies.try_recv() {
             let resp = ffi::rc_api_server_response_t {
@@ -332,11 +541,35 @@ impl Session {
                 body_length: r.body.len(),
                 http_status_code: r.status,
             };
+            // `r.body` vive até o fim desta iteração; a rcheevos lê a resposta durante o callback
             if let Some(cb) = r.callback {
                 unsafe { cb(&resp, r.data as *mut c_void) };
             }
         }
-        std::mem::take(&mut *self.events.lock().unwrap())
+        if let Some(rx) = &self.hashing {
+            let done = match rx.try_recv() {
+                Ok(Ok(h)) => {
+                    self.hash = CString::new(h).ok();
+                    true
+                }
+                Ok(Err(e)) => {
+                    self.inner.events.push(Event::Error(format!("RetroAchievements: {e}")));
+                    true
+                }
+                Err(mpsc::TryRecvError::Empty) => false,
+                Err(mpsc::TryRecvError::Disconnected) => true,
+            };
+            if done {
+                self.hashing = None;
+            }
+        }
+        if self.inner.logged_in {
+            if let Some(hash) = self.hash.take() {
+                // a rcheevos copia o hash; o CString pode morrer depois da chamada
+                unsafe { ffi::rc_client_begin_load_game(self.client, hash.as_ptr(), Some(on_game_loaded), std::ptr::null_mut()) };
+            }
+        }
+        std::mem::take(&mut self.inner.events)
     }
 
     /// Chamar depois de cada frame emulado.
@@ -356,6 +589,8 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // o cliente morre antes do Inner (que os callbacks usam); depois, a fila
+        // fechada faz a thread de rede terminar após a requisição em curso
         unsafe { ffi::rc_client_destroy(self.client) }
     }
 }
@@ -381,6 +616,100 @@ mod tests {
             ffi::rc_client_get_user_agent_clause(c, clause.as_mut_ptr(), clause.len());
             assert!(cstr(clause.as_ptr()).starts_with("rcheevos/"));
             ffi::rc_client_destroy(c);
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("arkan-cheevos-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join(name)
+    }
+
+    #[test]
+    fn hashes_snes_and_gba() {
+        let rom: Vec<u8> = (0..0x8000u32).map(|i| (i * 7 + 3) as u8).collect();
+        let sfc = scratch("jogo.sfc");
+        std::fs::write(&sfc, &rom).unwrap();
+        let h = hash_file(Console::Snes, &sfc).unwrap();
+        assert_eq!(h.len(), 32, "{h}");
+        assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+        // .smc com cabeçalho de copiadora (512 bytes) tem o mesmo hash da ROM limpa
+        let smc = scratch("jogo.smc");
+        std::fs::write(&smc, [vec![0u8; 512], rom.clone()].concat()).unwrap();
+        assert_eq!(hash_file(Console::Snes, &smc).unwrap(), h);
+
+        let gba = scratch("jogo.gba");
+        std::fs::write(&gba, &rom).unwrap();
+        assert_eq!(hash_file(Console::Gba, &gba).unwrap().len(), 32);
+        assert!(hash_file(Console::Gba, &scratch("nao-existe.gba")).is_err());
+        let _ = std::fs::remove_dir_all(sfc.parent().unwrap());
+    }
+
+    #[test]
+    fn detects_console() {
+        assert_eq!(Console::detect(Path::new("a.SFC"), "bsnes"), Some(Console::Snes));
+        assert_eq!(Console::detect(Path::new("a.z64"), "ParaLLEl N64"), Some(Console::N64));
+        assert_eq!(Console::detect(Path::new("a.cue"), "SwanStation"), Some(Console::Ps1));
+        assert_eq!(Console::detect(Path::new("a.cue"), "LRPS2"), Some(Console::Ps2));
+        assert_eq!(Console::detect(Path::new("a.iso"), "pcsx2"), Some(Console::Ps2));
+        assert_eq!(Console::detect(Path::new("a.zip"), "bsnes"), None);
+        assert!(unsupported_format(Path::new("a.chd")).is_some());
+        assert!(unsupported_format(Path::new("a.cue")).is_none());
+    }
+
+    #[test]
+    fn maps_snes_without_memory_map() {
+        // sem mapa: a RAM do sistema vai em 0x000000 e a do cartucho em 0x020000
+        let mut wram = vec![0u8; 0x20000];
+        let mut sram = vec![0u8; 0x2000];
+        wram[0x10] = 0xAB;
+        sram[0x5] = 0xCD;
+        let memory = Memory {
+            regions: vec![
+                (MEMORY_SYSTEM_RAM, Region { ptr: wram.as_mut_ptr(), len: wram.len() }),
+                (MEMORY_SAVE_RAM, Region { ptr: sram.as_mut_ptr(), len: sram.len() }),
+            ],
+            maps: Vec::new(),
+        };
+        let r = map_memory(Console::Snes, &memory).unwrap();
+        let mut b = [0u8; 1];
+        unsafe {
+            assert_eq!(ffi::rc_libretro_memory_read(&r, 0x10, b.as_mut_ptr(), 1), 1);
+            assert_eq!(b[0], 0xAB);
+            assert_eq!(ffi::rc_libretro_memory_read(&r, 0x020005, b.as_mut_ptr(), 1), 1);
+            assert_eq!(b[0], 0xCD);
+        }
+        assert!(map_memory(Console::Snes, &Memory::default()).is_none());
+    }
+
+    #[test]
+    fn maps_gba_with_memory_map() {
+        // como o mGBA: IWRAM em 0x03000000 e EWRAM em 0x02000000 no mapa do core
+        let mut iwram = vec![0u8; 0x8000];
+        let mut ewram = vec![0u8; 0x40000];
+        iwram[1] = 0x11;
+        ewram[2] = 0x22;
+        let desc = |ptr: *mut u8, start, len| MemoryDescriptor {
+            flags: 0,
+            ptr,
+            offset: 0,
+            start,
+            select: 0,
+            disconnect: 0,
+            len,
+            addrspace: None,
+        };
+        let memory = Memory {
+            regions: Vec::new(),
+            maps: vec![desc(iwram.as_mut_ptr(), 0x0300_0000, 0x8000), desc(ewram.as_mut_ptr(), 0x0200_0000, 0x40000)],
+        };
+        let r = map_memory(Console::Gba, &memory).unwrap();
+        let mut b = [0u8; 1];
+        unsafe {
+            ffi::rc_libretro_memory_read(&r, 0x000001, b.as_mut_ptr(), 1);
+            assert_eq!(b[0], 0x11);
+            ffi::rc_libretro_memory_read(&r, 0x008002, b.as_mut_ptr(), 1);
+            assert_eq!(b[0], 0x22);
         }
     }
 }

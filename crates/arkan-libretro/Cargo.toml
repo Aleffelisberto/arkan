@@ -9,3 +9,9 @@ repository.workspace = true
 [dependencies]
 libloading = "0.8"
 thiserror = "1"
+# Vulkan carregado em tempo de execução (MoltenVK no macOS): sem o loader, os cores
+# que só têm renderizador por hardware não abrem, mas o resto funciona.
+ash = "0.38"
+
+[build-dependencies]
+cc = "1"

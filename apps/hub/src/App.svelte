@@ -1,21 +1,35 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, ago, playtime, type Game, type State, type Suggestion } from './lib/api'
+  import { api, ago, playtime, type Game, type State, type Suggestion, type Video } from './lib/api'
   import Cover from './lib/Cover.svelte'
+  import Osk from './lib/Osk.svelte'
+  import Controls from './lib/Controls.svelte'
   import { snd, sfxOn, setSfx } from './lib/sound'
 
   type Scr = 'home' | 'lib' | 'add' | 'set'
-  const CONS = ['Todos', 'SNES', 'PS1', 'N64', 'GBA'] as const
+  const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
   const ROWMAX = 10
   const TILE = 208 + 14
 
-  let st = $state<State | null>(null)
+  // o estado vem inteiro do servidor a cada poucos segundos: sem proxy profundo
+  let st = $state.raw<State | null>(null)
   let stack = $state<Scr[]>(['home'])
   const top = $derived(stack[stack.length - 1])
   let con = $state<Con>('Todos')
   let idx = $state(0)
+  // jogo selecionado pelo id: a fileira reordena quando o tempo de jogo muda
+  let selId = $state<string | null>(null)
+  // último aparelho usado, para as dicas mostrarem LB RB ou Q E
+  let usingPad = $state(false)
+  // teclado na tela (para quem está no controle)
+  let osk = $state<HTMLInputElement | null>(null)
+  // tela de controles capturando uma tecla/botão
+  let capturing = $state(false)
+  // confirmações de dois toques
+  let confirmStop = $state(false)
+  let confirmRemove = $state<string | null>(null)
   let toast = $state<{ msg: string; err: boolean; id: number } | null>(null)
   let launching = $state<string | null>(null)
   let clock = $state('')
@@ -23,13 +37,15 @@
   let sound = $state(sfxOn())
 
   // tela "ajustes"
-  const CATS = ['Biblioteca', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
+  const CATS = ['Biblioteca', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
   type Cat = (typeof CATS)[number]
   let cat = $state<Cat>('Biblioteca')
   let confirmClear = $state(false)
   let raUser = $state('')
   let raPass = $state('')
   let raBusy = $state(false)
+  let syncInput = $state('')
+  let syncBusy = $state(false)
 
   // tela "adicionar jogos"
   let sugg = $state<Suggestion[] | null>(null)
@@ -46,15 +62,32 @@
     ...(filtered.length > ROWMAX ? [{ kind: 'all' as const }] : []),
     { kind: 'add' as const },
   ])
-  const sel = $derived(row[Math.min(idx, row.length - 1)])
+  const cur = $derived(Math.max(0, Math.min(idx, row.length - 1)))
+  const sel = $derived(row[cur])
   const selGame = $derived(sel?.kind === 'game' ? sel.g : null)
   const libList = $derived([...filtered].sort((a, b) => a.title.localeCompare(b.title)))
   const playingGame = $derived(st?.playing ? games.find((g) => g.id === st!.playing!.id) ?? null : null)
+  // emuladores que ainda faltam para os consoles que estão na biblioteca
+  const missingCores = $derived(st ? [...new Set(games.map((g) => g.console))].filter((c) => !st!.cores[c]) : [])
+
+  // a fileira mudou de ordem (jogo novo, tempo de jogo): a seleção segue o mesmo jogo
+  $effect(() => {
+    const i = selId ? row.findIndex((it) => it.kind === 'game' && it.g.id === selId) : -1
+    if (i >= 0 && i !== idx) idx = i
+    else if (idx > row.length - 1) idx = Math.max(0, row.length - 1)
+  })
+  function select(i: number) {
+    idx = i
+    const it = row[i]
+    selId = it?.kind === 'game' ? it.g.id : null
+  }
 
   // ---------------------------------------------------------------- estado
-  let lastErr: string | null = null
+  let errSeq: number | null = null
   let wasPlaying: { id: string; title: string } | null = null
   let addedSeq: number | null = null
+  // cada ação que troca o estado incrementa: uma consulta que começou antes é descartada
+  let gen = 0
 
   function say(msg: string, err = false) {
     const id = Date.now()
@@ -62,29 +95,50 @@
     setTimeout(() => toast?.id === id && (toast = null), err ? 7000 : 4200)
   }
 
+  /** Aplica um estado novo e avisa do que mudou (jogo fechou, erro novo, jogos novos). */
+  function apply(s: State, quiet = false) {
+    if (wasPlaying && !s.playing) {
+      const g = s.games.find((x) => x.id === wasPlaying!.id)
+      if (!s.error || s.error_seq === errSeq) say(`${wasPlaying.title} · progresso salvo${g ? ` · ${fmtPlay(g.seconds)} no total` : ''}`)
+      confirmStop = false
+      refocus()
+    }
+    // na primeira leitura só anota: um erro antigo não reaparece ao recarregar a página
+    if (errSeq !== null && s.error_seq !== errSeq && s.error && !quiet) {
+      snd('error')
+      say(s.error, true)
+    }
+    errSeq = s.error_seq
+    if (addedSeq !== null && s.added.seq !== addedSeq && s.added.titles.length) {
+      const t = s.added.titles
+      snd('ok')
+      say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
+    }
+    addedSeq = s.added.seq
+    wasPlaying = s.playing
+    st = s
+  }
+
   async function refresh() {
+    const g0 = gen
     try {
       const s = await api.state()
-      if (wasPlaying && !s.playing) {
-        const g = s.games.find((x) => x.id === wasPlaying!.id)
-        if (!s.error) say(`${wasPlaying.title} · progresso salvo${g ? ` · ${fmtPlay(g.seconds)} no total` : ''}`)
-        refocus()
-      }
-      if (s.error && s.error !== lastErr) {
-        snd('error')
-        say(s.error, true)
-      }
-      lastErr = s.error
-      if (addedSeq !== null && s.added.seq !== addedSeq && s.added.titles.length) {
-        const t = s.added.titles
-        snd('ok')
-        say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
-      }
-      addedSeq = s.added.seq
-      wasPlaying = s.playing
-      st = s
+      if (g0 === gen) apply(s)
     } catch {
       // servidor fora do ar: a próxima rodada tenta de novo
+    }
+  }
+
+  /** Roda uma ação que devolve o estado novo; erros viram aviso. */
+  async function act(f: () => Promise<State>, quiet = false): Promise<boolean> {
+    gen++
+    try {
+      apply(await f(), quiet)
+      return true
+    } catch (e) {
+      snd('error')
+      say((e as Error).message, true)
+      return false
     }
   }
 
@@ -99,6 +153,8 @@
 
   // ---------------------------------------------------------------- navegação entre telas
   function root(): HTMLElement | null {
+    if (osk) return document.getElementById('osk')
+    if (st?.playing) return document.getElementById('s-playing')
     return document.getElementById('s-' + top)
   }
 
@@ -107,7 +163,7 @@
     const r = root()
     if (!r) return
     const el =
-      (top === 'home' ? r.querySelector<HTMLElement>(`[data-tile="${Math.min(idx, row.length - 1)}"]`) : null) ??
+      (top === 'home' && !st?.playing ? r.querySelector<HTMLElement>(`[data-tile="${cur}"]`) : null) ??
       (top === 'set' ? r.querySelector<HTMLElement>('[data-cat].on') : null) ??
       r.querySelector<HTMLElement>('[data-f]')
     el?.focus({ preventScroll: true })
@@ -119,13 +175,19 @@
       sugg = null
       added = null
       pathInput = ''
-      api.suggest().then((x) => (sugg = x)).catch(() => (sugg = []))
+      loadSugg()
     }
     stack = [...stack, s]
     setTimeout(refocus, 60)
   }
 
+  function loadSugg() {
+    api.suggest().then((x) => (sugg = x)).catch(() => (sugg = sugg ?? []))
+  }
+
   function back() {
+    if (osk) return closeOsk()
+    if (st?.playing) return
     if (document.activeElement instanceof HTMLInputElement) {
       document.activeElement.blur()
       refocus()
@@ -141,37 +203,44 @@
     if (c === con) return
     snd('switch')
     con = c
-    idx = 0
+    select(0)
     refocus()
   }
   const cycle = (d: number) => setCon(CONS[(CONS.indexOf(con) + d + CONS.length) % CONS.length])
 
   // ---------------------------------------------------------------- ações
-  async function launch(g: Game) {
-    if (st?.playing) return say('Já tem um jogo aberto.', true)
+  async function launch(g: Game, resume = g.has_resume) {
+    if (st?.playing || launching) return say('Já tem um jogo aberto.', true)
     snd('launch')
     launching = st?.cores?.[g.console]
-      ? 'Abrindo…'
+      ? resume ? 'Continuando de onde parou…' : 'Abrindo…'
       : `Baixando o emulador de ${g.console} (só na primeira vez)…`
+    gen++
     try {
-      const s = await api.launch(g.id)
-      lastErr = s.error
-      if (addedSeq !== null && s.added.seq !== addedSeq && s.added.titles.length) {
-        const t = s.added.titles
-        snd('ok')
-        say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
-      }
-      addedSeq = s.added.seq
-      wasPlaying = s.playing
-      st = s
+      apply(await api.launch(g.id, resume))
     } catch (e) {
       snd('error')
       say((e as Error).message, true)
-      await refresh()
-      lastErr = st?.error ?? null
+      // o mesmo erro também vem no estado: anota o contador para não avisar duas vezes
+      try {
+        const s = await api.state()
+        errSeq = s.error_seq
+        apply(s)
+      } catch {}
     } finally {
       setTimeout(() => (launching = null), 500)
     }
+  }
+
+  async function forceClose() {
+    if (!confirmStop) {
+      snd('bump')
+      confirmStop = true
+      return
+    }
+    snd('back')
+    confirmStop = false
+    if (await act(api.stop)) say('Jogo fechado à força. O que não foi salvo se perdeu.')
   }
 
   function activate(it: Item) {
@@ -184,7 +253,7 @@
   function tileClick(e: MouseEvent, i: number) {
     // com o mouse, o primeiro clique seleciona e o segundo abre (como no controle)
     if (e.detail > 0 && preSel !== i) {
-      idx = i
+      select(i)
       snd('move')
       return
     }
@@ -195,13 +264,14 @@
     if (!path.trim() || busy) return
     busy = true
     try {
+      gen++
       const r = await api.addFolder(path)
-      st = r.state
+      apply(r.state)
       const fresh = r.new.map((id) => r.state.games.find((g) => g.id === id)).filter(Boolean) as Game[]
       added = { label, found: r.found, fresh }
       snd(r.found ? 'found' : 'bump')
       pathInput = ''
-      sugg = await api.suggest()
+      loadSugg()
       await tick()
       document.querySelector<HTMLElement>('#s-add [data-done]')?.focus()
     } catch (e) {
@@ -212,27 +282,55 @@
     }
   }
 
+  // remover pasta pede um segundo toque: tira todos os jogos dela da biblioteca
   async function removeFolder(path: string) {
+    if (confirmRemove !== path) {
+      snd('bump')
+      confirmRemove = path
+      return
+    }
     snd('back')
-    st = await api.removeFolder(path)
-    sugg = await api.suggest()
-    refocus()
+    confirmRemove = null
+    if (await act(() => api.removeFolder(path))) {
+      loadSugg()
+      refocus()
+    }
   }
 
   async function rescan() {
     snd('ok')
-    st = await api.rescan()
-    say(`${st.games.length} ${st.games.length == 1 ? 'jogo' : 'jogos'} na biblioteca`)
+    if (await act(api.rescan)) say(`${games.length} ${games.length == 1 ? 'jogo' : 'jogos'} na biblioteca`)
   }
 
-  async function setVideo(v: Partial<import('./lib/api').Video>) {
+  async function setVideo(v: Partial<Video>) {
     snd('ok')
-    try {
-      st = await api.setVideo(v)
-    } catch (e) {
-      snd('error')
-      say((e as Error).message, true)
+    await act(() => api.setVideo(v))
+  }
+
+  async function setSync(path: string | null) {
+    if (syncBusy) return
+    syncBusy = true
+    snd('ok')
+    if (await act(() => api.setSync(path))) {
+      syncInput = ''
+      if (path && st?.sync.error) say(st.sync.error, true)
+      else if (path) say(`Saves sincronizados com ${home(st?.sync.dir ?? path)}`)
+      await tick()
+      refocus()
     }
+    syncBusy = false
+  }
+
+  async function syncNow() {
+    if (syncBusy) return
+    syncBusy = true
+    snd('ok')
+    if (await act(api.syncNow)) {
+      const s = st!.sync
+      if (s.error) say(s.error, true)
+      else say(s.pulled + s.pushed ? `${s.pulled} trazidos, ${s.pushed} levados` : 'Tudo em dia')
+    }
+    syncBusy = false
   }
 
   async function raLogin(e?: Event) {
@@ -240,10 +338,11 @@
     if (raBusy || !raUser.trim() || !raPass) return
     raBusy = true
     try {
-      st = await api.raLogin(raUser.trim(), raPass)
+      gen++
+      apply(await api.raLogin(raUser.trim(), raPass))
       raPass = ''
       snd('found')
-      say(`Conectado ao RetroAchievements como ${st.ra?.username}`)
+      say(`Conectado ao RetroAchievements como ${st?.ra?.username}`)
       await tick()
       refocus()
     } catch (err) {
@@ -256,7 +355,7 @@
 
   async function raLogout() {
     snd('back')
-    st = await api.raLogout()
+    await act(api.raLogout)
     await tick()
     refocus()
   }
@@ -269,12 +368,36 @@
     }
     snd('back')
     confirmClear = false
-    st = await api.clearLibrary()
-    idx = 0
-    say('Biblioteca esvaziada. Seus arquivos e saves continuam no disco.')
+    if (await act(api.clearLibrary)) {
+      select(0)
+      say('Biblioteca esvaziada. Seus arquivos e saves continuam no disco.')
+    }
   }
 
   const home = (p: string) => p.replace(/^\/(home|Users)\/[^/]+/, '~')
+
+  // ---------------------------------------------------------------- teclado na tela
+  function openOsk(el: HTMLInputElement) {
+    snd('ok')
+    osk = el
+    setTimeout(refocus, 30)
+  }
+  function closeOsk() {
+    snd('back')
+    const el = osk
+    osk = null
+    el?.focus({ preventScroll: true })
+  }
+  function oskDone() {
+    const el = osk
+    closeOsk()
+    // "OK" no teclado da tela faz o mesmo que Enter no campo
+    const form = el?.closest('form')
+    if (form) form.requestSubmit()
+    else if (el?.dataset.enter === 'sync') setSync(syncInput)
+    else if (el === pathEl) addFolder(pathInput)
+  }
+  let pathEl = $state<HTMLInputElement | null>(null)
 
   function toggleSound() {
     sound = !sound
@@ -324,21 +447,29 @@
     if (best.dataset.tile == null) best.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }
 
-  function press() {
+  function press(fromPad = false) {
     const a = document.activeElement as HTMLElement | null
+    // no controle, A num campo de texto abre o teclado na tela
+    if (fromPad && a instanceof HTMLInputElement && root()?.contains(a)) return openOsk(a)
     if (a && a !== document.body && root()?.contains(a)) a.click()
     else refocus()
   }
 
   function onKey(e: KeyboardEvent) {
-    if (st?.playing || launching) return
+    usingPad = false
+    if (launching || capturing) return
+    // atalhos com Cmd/Ctrl/Alt ficam para o navegador (copiar, colar, recarregar)
+    if (e.metaKey || e.ctrlKey || e.altKey) return
     const inInput = e.target instanceof HTMLInputElement
     const k = e.key
+    if (osk && !inInput && k.length === 1 && k !== ' ') return
     if (inInput) {
       if (k === 'Enter') {
         e.preventDefault()
-        const form = (e.target as HTMLElement).closest('form')
+        const el = e.target as HTMLInputElement
+        const form = el.closest('form')
         if (form) form.requestSubmit()
+        else if (el.dataset.enter === 'sync') setSync(syncInput)
         else addFolder(pathInput)
       }
       else if (k === 'Escape') back()
@@ -346,10 +477,11 @@
       else if (k === 'ArrowDown') { e.preventDefault(); move('d') }
       return
     }
+    const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
     const map: Record<string, () => void> = {
       ArrowLeft: () => move('l'), ArrowRight: () => move('r'), ArrowUp: () => move('u'), ArrowDown: () => move('d'),
-      Enter: press, ' ': press, Escape: back, Backspace: back,
-      q: () => cycle(-1), e: () => cycle(1), PageUp: () => cycle(-1), PageDown: () => cycle(1),
+      Enter: () => press(), ' ': () => press(), Escape: back, Backspace: back,
+      ...(cons ? { q: () => cycle(-1), e: () => cycle(1), PageUp: () => cycle(-1), PageDown: () => cycle(1) } : {}),
     }
     const f = map[k]
     if (f) { e.preventDefault(); f() }
@@ -371,27 +503,44 @@
         if (b(13) || ay > 0.5) down.add('d')
         if (b(0)) down.add('a')
         if (b(1)) down.add('b')
+        if (b(2)) down.add('x')
+        if (b(3)) down.add('y')
         if (b(4)) down.add('lb')
         if (b(5)) down.add('rb')
+        if (b(9)) down.add('start')
       }
+      if (down.size) usingPad = true
       for (const k of [...held.keys()]) if (!down.has(k)) held.delete(k)
       for (const k of down) {
         const since = held.get(k)
         const repeat = 'lrud'.includes(k) && since != null && t - since > 380
         if (since == null || repeat) {
           held.set(k, since == null ? t : t - 270)
-          if (st?.playing || launching || !document.hasFocus()) continue
-          if (k === 'a') press()
+          if (launching || capturing || !document.hasFocus()) continue
+          const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
+          if (k === 'a') press(true)
           else if (k === 'b') back()
-          else if (k === 'lb') cycle(-1)
-          else if (k === 'rb') cycle(1)
-          else move(k as 'l' | 'r' | 'u' | 'd')
+          else if (osk && k === 'x') oskKey?.('⌫')
+          else if (osk && k === 'y') oskKey?.(' ')
+          else if (osk && k === 'start') oskDone()
+          else if (k === 'lb' && cons) cycle(-1)
+          else if (k === 'rb' && cons) cycle(1)
+          else if ('lrud'.includes(k)) move(k as 'l' | 'r' | 'u' | 'd')
         }
       }
       requestAnimationFrame(step)
     }
     requestAnimationFrame(step)
   }
+
+  let oskKey: ((k: string) => void) | undefined = $state()
+
+  // o jogo abriu ou fechou: o foco vai para a tela certa
+  const isPlaying = $derived(!!st?.playing)
+  $effect(() => {
+    void isPlaying
+    refocus()
+  })
 
   onMount(() => {
     const fit = () => (scale = Math.min(innerWidth / 1280, innerHeight / 720))
@@ -402,7 +551,7 @@
     const ci = setInterval(tickClock, 10000)
     addEventListener('focus', refresh)
     refresh().then(() => {
-      if (!games.length) idx = 0
+      if (!games.length) select(0)
       // atalho de desenvolvimento: /#ajustes, /#Vídeo... abre direto na tela
       const h = decodeURIComponent(location.hash.slice(1))
       if (h === 'ajustes' || CATS.includes(h as Cat)) {
@@ -419,12 +568,18 @@
     }
   })
 
+  const qe = $derived(usingPad ? 'LB RB' : 'Q E')
+  const ok = $derived(usingPad ? 'A' : 'Enter')
+  const no = $derived(usingPad ? 'B' : 'Esc')
   const hints = $derived(
     top === 'home'
-      ? [{ b: 'Q E', t: 'Console', f: () => cycle(1) }, { b: 'A', t: selGame ? 'Jogar' : 'Abrir', f: press }]
+      ? [{ b: qe, t: 'Console', f: () => cycle(1) }, { b: ok, t: selGame ? (selGame.has_resume ? 'Continuar' : 'Jogar') : 'Abrir', f: () => press() }]
       : top === 'lib'
-        ? [{ b: 'Q E', t: 'Console', f: () => cycle(1) }, { b: 'B', t: 'Voltar', f: back }, { b: 'A', t: 'Jogar', f: press }]
-        : [{ b: 'B', t: 'Voltar', f: back }, { b: 'A', t: 'Escolher', f: press }],
+        ? [{ b: qe, t: 'Console', f: () => cycle(1) }, { b: no, t: 'Voltar', f: back }, { b: ok, t: 'Jogar', f: () => press() }]
+        : [
+            { b: no, t: 'Voltar', f: back },
+            { b: ok, t: 'Escolher', f: () => press() },
+          ],
   )
 </script>
 
@@ -432,17 +587,17 @@
 
 {#snippet pills()}
   <div class="pills">
-    <button class="sh" onclick={() => cycle(-1)} tabindex="-1">Q</button>
-    {#each CONS as c}
-      <button class="pill" class:on={con === c} onclick={() => setCon(c)} tabindex="-1">{c}<small>{byCon(c).length}</small></button>
+    <button class="sh" onclick={() => cycle(-1)} tabindex="-1" aria-label="Console anterior">{usingPad ? 'LB' : 'Q'}</button>
+    {#each CONS as c (c)}
+      <button class="pill" class:on={con === c} onclick={() => setCon(c)} tabindex="-1" aria-pressed={con === c}>{c}<small>{byCon(c).length}</small></button>
     {/each}
-    <button class="sh" onclick={() => cycle(1)} tabindex="-1">E</button>
+    <button class="sh" onclick={() => cycle(1)} tabindex="-1" aria-label="Próximo console">{usingPad ? 'RB' : 'E'}</button>
   </div>
 {/snippet}
 
 {#snippet hintbar()}
   <div class="hints">
-    {#each hints as h}
+    {#each hints as h (h.t)}
       <button class="hint" onclick={h.f} tabindex="-1"><b>{h.b}</b>{h.t}</button>
     {/each}
   </div>
@@ -469,13 +624,13 @@
       <div class="top">
         <div class="logo"><i></i>ARKAN</div>
         <div class="sys">
-          <button class="ib" data-f onclick={() => push('lib')}><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg><span class="tip">Biblioteca</span></button>
-          <button class="ib" data-f onclick={() => push('add')}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg><span class="tip">Adicionar jogos</span></button>
-          <button class="ib" data-f onclick={rescan}><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg><span class="tip">Procurar de novo</span></button>
-          <button class="ib" data-f onclick={() => push('set')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span class="tip">Ajustes</span></button>
+          <button class="ib" data-f aria-label="Biblioteca" onclick={() => push('lib')}><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg><span class="tip">Biblioteca</span></button>
+          <button class="ib" data-f aria-label="Adicionar jogos" onclick={() => push('add')}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg><span class="tip">Adicionar jogos</span></button>
+          <button class="ib" data-f aria-label="Procurar de novo" onclick={rescan}><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg><span class="tip">Procurar de novo</span></button>
+          <button class="ib" data-f aria-label="Ajustes" onclick={() => push('set')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span class="tip">Ajustes</span></button>
         </div>
         <div class="st">
-          <small><i class:off={!st?.core_ready}></i>{st?.core_ready ? 'pronto para jogar' : 'emulador baixa no 1º jogo'}</small>
+          <small><i class:off={missingCores.length > 0}></i>{missingCores.length ? `emulador de ${missingCores.join(', ')} baixa no 1º jogo` : 'pronto para jogar'}</small>
           <span>{clock}</span>
         </div>
       </div>
@@ -483,18 +638,19 @@
       <div class="hpills">{@render pills()}</div>
 
       <div class="rowwrap">
-        <div class="track" style="transform:translateX({96 - Math.min(idx, row.length - 1) * TILE}px)">
+        <div class="track" style="transform:translateX({96 - cur * TILE}px)">
           {#each row as it, i (it.kind === 'game' ? it.g.id : it.kind)}
             <button
               class="tile"
-              class:sel={i === idx}
+              class:sel={i === cur}
               class:add={it.kind === 'add'}
               class:all={it.kind === 'all'}
               class:soon={it.kind === 'game' && !it.g.playable}
               data-f
               data-tile={i}
-              onfocus={() => (idx = i)}
-              onpointerdown={() => (preSel = idx === i ? i : -1)}
+              aria-label={it.kind === 'game' ? `${it.g.title} (${it.g.console})` : it.kind === 'add' ? 'Adicionar jogos' : 'Ver todos'}
+              onfocus={() => select(i)}
+              onpointerdown={() => (preSel = cur === i ? i : -1)}
               onclick={(e) => tileClick(e, i)}
             >
               {#if it.kind === 'game'}
@@ -515,17 +671,16 @@
           <h1>{selGame.title}</h1>
           <span class="tag">{selGame.console}</span>
           {#if selGame.region}<span class="tag o">{selGame.region}</span>{/if}
-          {#if !selGame.playable}<span class="tag o">em breve</span>{/if}
         </div>
         {#key selGame.id}
           <div class="cards">
             <button class="card act" data-f onclick={() => launch(selGame!)}>
-              <h3>{selGame.last ? 'Continuar' : 'Jogar'}</h3>
+              <h3>{selGame.has_resume ? 'Continuar de onde parou' : 'Jogar'}</h3>
               <div class="shot">
                 <Cover game={selGame} kind="Named_Titles" fit="fill" w={320} h={200} />
                 <div class="ov">
-                  <span class="play"><svg viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z" /></svg>{selGame.playable ? (selGame.last ? 'Continuar' : 'Jogar agora') : 'PS1 em breve'}</span>
-                  <span class="mono">A</span>
+                  <span class="play"><svg viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z" /></svg>{selGame.has_resume ? 'Continuar' : 'Jogar agora'}</span>
+                  <span class="mono">{ok}</span>
                 </div>
               </div>
             </button>
@@ -538,14 +693,18 @@
               <h3>Progresso</h3>
               <div class="chk"><span>Save do jogo</span><span class:ok={selGame.has_save}>{selGame.has_save ? 'salvo' : '—'}</span></div>
               <div class="chk"><span>Save state</span><span class:ok={selGame.has_state}>{selGame.has_state ? 'slot 1' : '—'}</span></div>
-              <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
+              {#if selGame.has_resume}
+                <button class="btn sm fresh" data-f onclick={() => launch(selGame!, false)}>Começar do início</button>
+              {:else}
+                <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
+              {/if}
             </div>
           </div>
         {/key}
       {:else if sel?.kind === 'add'}
         <div class="gtitle"><h1>{games.length ? 'Adicionar mais jogos' : 'Sua biblioteca está vazia'}</h1></div>
         <p class="lead2">
-          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, N64 e GBA (também dentro de <b>.zip</b>), busca as capas e guarda o tempo de jogo.
+          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, PS2, N64 e GBA (também dentro de <b>.zip</b>), busca as capas e guarda o tempo de jogo.
         </p>
       {:else if sel?.kind === 'all'}
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
@@ -563,9 +722,10 @@
         {@render pills()}
       </div>
       <div class="lgrid">
+        {#if stack.includes('lib')}
         {#each libList as g (g.id)}
           <div class="it">
-            <button class="tile" class:soon={!g.playable} data-f onclick={() => launch(g)}>
+            <button class="tile" class:soon={!g.playable} data-f aria-label="{g.title} ({g.console})" onclick={() => launch(g)}>
               <Cover game={g} />
               <span class="badge">{g.console}</span>
             </button>
@@ -579,6 +739,7 @@
             <div class="btns"><button class="btn p" data-f onclick={() => push('add')}>Adicionar jogos</button></div>
           </div>
         {/each}
+        {/if}
       </div>
       {@render hintbar()}
     </section>
@@ -617,28 +778,28 @@
             <div class="li"><span>Nenhuma pasta comum encontrada. Digite o caminho abaixo.</span></div>
           {:else}
             {#each sugg as s (s.path)}
-              <button class="li src" data-f disabled={busy} onclick={() => (s.added ? removeFolder(s.path) : addFolder(s.path, s.label))}>
+              <button class="li src" class:danger={confirmRemove === s.path} data-f disabled={busy} onblur={() => (confirmRemove = null)} onclick={() => (s.added ? removeFolder(s.path) : addFolder(s.path, s.label))}>
                 <span><b>{s.label}</b>{s.titles.length ? s.titles.slice(0, 3).join(' · ') : 'nenhum jogo encontrado'}</span>
-                <span class="v" class:ok={s.added}>{s.added ? 'na biblioteca · remover' : `${s.count} ${s.count == 1 ? 'jogo' : 'jogos'}`}</span>
+                <span class="v" class:ok={s.added && confirmRemove !== s.path}>{confirmRemove === s.path ? 'aperte de novo para remover' : s.added ? 'na biblioteca · remover' : `${s.count} ${s.count == 1 ? 'jogo' : 'jogos'}`}</span>
               </button>
             {/each}
           {/if}
 
           <h3>Ou digite o caminho</h3>
           <div class="li path">
-            <input data-f bind:value={pathInput} placeholder="~/Jogos/SNES" spellcheck="false" />
+            <input data-f bind:this={pathEl} bind:value={pathInput} placeholder="~/Jogos/SNES" spellcheck="false" aria-label="Caminho da pasta" />
             <button class="btn sm p" onclick={() => addFolder(pathInput)} disabled={busy || !pathInput.trim()} tabindex="-1">{busy ? 'lendo…' : 'Adicionar'}</button>
           </div>
 
           {#if st?.folders.length}
             <h3>Pastas na biblioteca</h3>
             {#each st.folders as f (f)}
-              <button class="li" data-f onclick={() => removeFolder(f)}>
-                <span class="mono" style="font-size:12.5px">{f}</span><span class="v">remover</span>
+              <button class="li" class:danger={confirmRemove === f} data-f onblur={() => (confirmRemove = null)} onclick={() => removeFolder(f)}>
+                <span class="mono" style="font-size:12.5px">{f}</span><span class="v">{confirmRemove === f ? 'aperte de novo para remover' : 'remover'}</span>
               </button>
             {/each}
           {/if}
-          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip</p>
+          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; PS2 · .iso .chd .cso &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip</p>
         {/if}
       </div>
       {@render hintbar()}
@@ -650,20 +811,20 @@
       <div class="swrap">
         <div class="scat">
           <h1 class="stitle">Ajustes</h1>
-          {#each CATS as c}
-            <button class="si" class:on={cat === c} data-f data-cat={c} onfocus={() => { if (cat !== c) { cat = c; confirmClear = false } }} onclick={() => (cat = c)}>{c}</button>
+          {#each CATS as c (c)}
+            <button class="si" class:on={cat === c} data-f data-cat={c} onfocus={() => { if (cat !== c) { cat = c; confirmClear = false; confirmRemove = null } }} onclick={() => (cat = c)}>{c}</button>
           {/each}
         </div>
         <div class="spanel">
           {#if cat === 'Biblioteca'}
             <h2>Biblioteca</h2>
             {#each st?.folders ?? [] as f (f)}
-              <button class="opt" data-f onclick={() => removeFolder(f)}>
-                <div><b class="mono">{home(f)}</b>pasta de jogos</div><span class="val dimv">remover</span>
+              <button class="opt" class:danger={confirmRemove === f} data-f onblur={() => (confirmRemove = null)} onclick={() => removeFolder(f)}>
+                <div><b class="mono">{home(f)}</b>pasta de jogos</div><span class="val dimv">{confirmRemove === f ? 'aperte de novo para remover' : 'remover'}</span>
               </button>
             {/each}
             <button class="opt" data-f onclick={() => push('add')}>
-              <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, N64 e GBA dentro dela</div><span class="val">+</span>
+              <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, PS2, N64 e GBA dentro dela</div><span class="val">+</span>
             </button>
             <button class="opt" data-f onclick={rescan}>
               <div><b>Procurar jogos de novo</b>o Arkan já olha as pastas sozinho; use se algo não aparecer</div><span class="val">{games.length} {games.length == 1 ? 'jogo' : 'jogos'}</span>
@@ -683,7 +844,25 @@
             <button class="opt" data-f onclick={() => setVideo({ scale: (st?.video.scale ?? 3) >= 5 ? 2 : (st?.video.scale ?? 3) + 1 })}>
               <div><b>Tamanho da janela</b>em múltiplos da resolução original · 256×224 no SNES</div><span class="val">{st?.video.scale ?? 3}×</span>
             </button>
-            <p class="snote">Scanlines e tela cheia também mudam pelo menu do jogo (Esc), e o que você mudar lá fica salvo aqui.</p>
+            <button class="opt" data-f onclick={() => setVideo({ ps2_resolution: ({ 1: 2, 2: 4, 4: 8, 8: 1 } as Record<number, number>)[st?.video.ps2_resolution ?? 1] ?? 1 })}>
+              <div><b>Resolução do PS2</b>desenha os jogos de PS2 em mais pixels pela GPU · 2× costuma rodar liso; 4× e 8× pedem uma GPU forte</div>
+              <span class="val">{(st?.video.ps2_resolution ?? 1) === 1 ? 'nativa' : `${st?.video.ps2_resolution}×`}</span>
+            </button>
+            <p class="snote">Scanlines e tela cheia também mudam pelo menu do jogo (Esc), e o que você mudar lá fica salvo aqui. A resolução do PS2 vale a partir do próximo jogo aberto.</p>
+          {:else if cat === 'Sincronização'}
+            <h2>Sincronização de saves</h2>
+            {#if st?.sync.dir}
+              <div class="opt ro">
+                <div><b class="mono">{home(st.sync.dir)}</b>{st.sync.error ?? (st.sync.last ? `última vez ${ago(st.sync.last)} · ${st.sync.pulled} trazidos, ${st.sync.pushed} levados` : 'ainda não sincronizou')}</div>
+                <span class="val" class:okv={!st.sync.error} class:dimv={!!st.sync.error}>{st.sync.error ? 'erro' : 'ligada'}</span>
+              </div>
+              <button class="opt" data-f onclick={syncNow} disabled={syncBusy}><div><b>Sincronizar agora</b>o Arkan já sincroniza ao abrir o hub, antes e depois de cada jogo</div><span class="val">{syncBusy ? '…' : '↻'}</span></button>
+              <button class="opt" data-f onclick={() => setSync(null)}><div><b>Desligar</b>os saves continuam nos dois lugares</div><span class="val dimv">desligar</span></button>
+            {:else}
+              <label class="li path"><span class="lab">Pasta</span><input data-f data-enter="sync" bind:value={syncInput} placeholder="~/Dropbox/Arkan" spellcheck="false" aria-label="Pasta de sincronização" /></label>
+              <div class="btns" style="margin-top:6px"><button class="btn p" data-f onclick={() => setSync(syncInput)} disabled={syncBusy || !syncInput.trim()}>{syncBusy ? 'Sincronizando…' : 'Usar esta pasta'}</button></div>
+            {/if}
+            <p class="snote">Escolha uma pasta que já é sincronizada entre seus computadores (Dropbox, iCloud Drive, Google Drive, Syncthing). O Arkan copia para lá os saves, save states e memory cards do PS2, e traz de lá os mais novos. Se o mesmo save mudou nos dois computadores, fica o mais recente e o outro vai para <span class="mono">sync-backup</span> na pasta de dados.</p>
           {:else if cat === 'Som'}
             <h2>Som</h2>
             <button class="opt" data-f onclick={toggleSound}>
@@ -706,29 +885,21 @@
             <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O hardcore chega quando o Arkan for aprovado pelo RetroAchievements.</p>
           {:else if cat === 'Controles'}
             <h2>Controles</h2>
-            <div class="keys">
-              <div>
-                <h3>Teclado</h3>
-                {#each [['Setas', 'Direcional'], ['Z · X', 'B · A'], ['A · S', 'Y · X'], ['Q · W', 'L · R'], ['E · R', 'L2 · R2 (Z do N64)'], ['I J K L', 'analógico direito (C do N64)'], ['Enter', 'Start'], ['Backspace', 'Select'], ['Esc', 'Menu do Arkan']] as [k, v]}
-                  <div class="kr"><span class="kb">{k}</span><span>{v}</span></div>
-                {/each}
-              </div>
-              <div>
-                <h3>Controle</h3>
-                {#each [['Direcional', 'Direcional'], ['Botões da face', 'na mesma posição do SNES'], ['LB · RB', 'L · R'], ['LT · RT', 'L2 · R2 (Z do N64)'], ['Analógicos', 'analógicos (C do N64 no direito)'], ['Start · Select', 'Start · Select'], ['Botão central', 'Menu do Arkan'], ['Start + Select', 'Menu do Arkan']] as [k, v]}
-                  <div class="kr"><span class="kb">{k}</span><span>{v}</span></div>
-                {/each}
-              </div>
-            </div>
-            <p class="snote">No N64 as setas e o analógico esquerdo movem o analógico do console; A do N64 fica no Z, B no A. Controles são detectados sozinhos. Trocar botões vem numa próxima versão.</p>
+            {#if st}
+              <Controls controls={st.controls} {usingPad} bind:capturing onsave={(c) => act(() => api.setControls(c))} onreset={() => act(() => api.setControls({ reset: true }))} />
+            {/if}
+            <p class="snote">Escolha um botão do console e aperte a tecla ou o botão do controle que você quer usar. Esc, F1–F12 e o botão central do controle ficam reservados para o menu do Arkan. No N64, A fica no B do SNES e B no Y; no PS2, ✕ embaixo e ○ à direita. Vale a partir do próximo jogo aberto.</p>
           {:else}
             <h2>Sobre</h2>
             <div class="opt ro"><div><b>Arkan</b>hub de emuladores livre e de código aberto</div><span class="val">{st?.version}</span></div>
             <div class="opt ro"><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
+            <div class="opt ro"><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>N64</b>emulador ParaLLEl N64 (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
             <div class="opt ro"><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></div>
+            <div class="opt ro"><div><b>BIOS do PS2</b>copiada das suas pastas de jogos (arquivo .bin de 4 MB)</div><span class="val" class:okv={!!st?.ps2_bios} class:dimv={!st?.ps2_bios}>{st?.ps2_bios ?? 'não encontrada'}</span></div>
+            <div class="opt ro"><div><b>Vulkan</b>usado pelo PS2{st?.vulkan ? '' : ' · no Mac: scripts/macos-vulkan.sh'}</div><span class="val" class:okv={st?.vulkan} class:dimv={!st?.vulkan}>{st?.vulkan ? 'pronto' : 'não encontrado'}</span></div>
             <div class="opt ro"><div><b>Dados</b>saves, save states e emuladores</div><span class="val dimv mono">{home(st?.data_dir ?? '')}</span></div>
             <div class="opt ro"><div><b>Capas</b>libretro-thumbnails</div><span class="val dimv">sem conta, sem chave</span></div>
           {/if}
@@ -739,16 +910,25 @@
 
     <!-- ======================================================= JOGANDO -->
     {#if st?.playing}
-      <div class="playing">
+      <div class="playing" id="s-playing">
         <div class="box">
           {#if playingGame}<div class="pc"><Cover game={playingGame} /></div>{/if}
           <div>
             <div class="eyebrow"><i></i>JOGANDO · {Math.floor(st.playing.for / 60)}:{String(st.playing.for % 60).padStart(2, '0')}</div>
             <h1>{st.playing.title}</h1>
             <p>O jogo abriu numa janela própria. Esc (ou o botão central do controle) abre o menu do Arkan, com salvar, carregar e sair. O progresso do jogo é salvo sozinho ao sair.</p>
+            <div class="btns">
+              <button class="btn" class:danger={confirmStop} data-f onblur={() => (confirmStop = false)} onclick={forceClose}>
+                {confirmStop ? 'Aperte de novo: perde o que não foi salvo' : 'Forçar fechar'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
+    {/if}
+
+    {#if osk}
+      {#key osk}<Osk target={osk} bind:press={oskKey} ondone={oskDone} onclose={closeOsk} />{/key}
     {/if}
 
     {#if launching}

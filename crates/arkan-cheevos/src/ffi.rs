@@ -1,4 +1,4 @@
-//! Declarações da parte da API da rcheevos (rc_client.h) que o Arkan usa.
+//! Declarações da parte da API da rcheevos (rc_client.h, rc_libretro.h) que o Arkan usa.
 //! Structs lidas só por ponteiro declaram apenas os campos iniciais usados.
 #![allow(non_camel_case_types, dead_code)]
 
@@ -13,8 +13,11 @@ pub const RC_INVALID_CREDENTIALS: c_int = -34;
 pub const RC_EXPIRED_TOKEN: c_int = -35;
 pub const RC_NOT_FOUND: c_int = -39;
 
+pub const RC_CONSOLE_NINTENDO_64: u32 = 2;
 pub const RC_CONSOLE_SUPER_NINTENDO: u32 = 3;
+pub const RC_CONSOLE_GAMEBOY_ADVANCE: u32 = 5;
 pub const RC_CONSOLE_PLAYSTATION: u32 = 12;
+pub const RC_CONSOLE_PLAYSTATION_2: u32 = 21;
 
 pub const RC_CLIENT_LOG_LEVEL_WARN: c_int = 2;
 
@@ -101,7 +104,62 @@ pub type rc_client_callback_t = Option<unsafe extern "C" fn(c_int, *const c_char
 pub type rc_client_message_callback_t = Option<unsafe extern "C" fn(*const c_char, *const rc_client_t)>;
 pub type rc_client_event_handler_t = Option<unsafe extern "C" fn(*const rc_client_event_t, *mut rc_client_t)>;
 
+/// `struct retro_memory_descriptor` do libretro.h.
+#[repr(C)]
+pub struct retro_memory_descriptor {
+    pub flags: u64,
+    pub ptr: *mut c_void,
+    pub offset: usize,
+    pub start: usize,
+    pub select: usize,
+    pub disconnect: usize,
+    pub len: usize,
+    pub addrspace: *const c_char,
+}
+
+#[repr(C)]
+pub struct retro_memory_map {
+    pub descriptors: *const retro_memory_descriptor,
+    pub num_descriptors: std::ffi::c_uint,
+}
+
+pub const RC_LIBRETRO_MAX_MEMORY_REGIONS: usize = 32;
+
+#[repr(C)]
+pub struct rc_libretro_memory_regions_t {
+    pub data: [*mut u8; RC_LIBRETRO_MAX_MEMORY_REGIONS],
+    pub size: [usize; RC_LIBRETRO_MAX_MEMORY_REGIONS],
+    pub total_size: usize,
+    pub count: u32,
+}
+
+#[repr(C)]
+pub struct rc_libretro_core_memory_info_t {
+    pub data: *mut u8,
+    pub size: usize,
+}
+
+pub type rc_libretro_get_core_memory_info_func = Option<unsafe extern "C" fn(u32, *mut rc_libretro_core_memory_info_t)>;
+pub type rc_hash_message_callback_func = Option<unsafe extern "C" fn(*const c_char, *const c_void)>;
+
 extern "C" {
+    pub fn rc_libretro_memory_init(
+        regions: *mut rc_libretro_memory_regions_t,
+        mmap: *const retro_memory_map,
+        get_core_memory_info: rc_libretro_get_core_memory_info_func,
+        console_id: u32,
+    ) -> c_int;
+    pub fn rc_libretro_memory_read(regions: *const rc_libretro_memory_regions_t, address: u32, buffer: *mut u8, num_bytes: u32) -> u32;
+
+    /// `csrc/hash.c`.
+    pub fn arkan_rc_hash(hash: *mut c_char, console_id: u32, path: *const c_char, on_error: rc_hash_message_callback_func) -> c_int;
+
+    pub fn rc_client_begin_load_game(
+        client: *mut rc_client_t,
+        hash: *const c_char,
+        callback: rc_client_callback_t,
+        userdata: *mut c_void,
+    ) -> *mut rc_client_async_handle_t;
     pub fn rc_client_create(read_memory: rc_client_read_memory_func_t, server_call: rc_client_server_call_t) -> *mut rc_client_t;
     pub fn rc_client_destroy(client: *mut rc_client_t);
     pub fn rc_client_set_hardcore_enabled(client: *mut rc_client_t, enabled: c_int);

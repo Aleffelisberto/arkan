@@ -7,9 +7,13 @@
 //! - [`materialize`] extrai o jogo de um `.zip` para a pasta de cache quando o
 //!   core precisa de um arquivo de verdade no disco.
 
+mod disc;
+pub mod controls;
+
 use serde::Serialize;
 use std::fs::File;
-use std::io::{self, Read};
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +38,8 @@ pub enum Console {
     N64,
     #[serde(rename = "GBA")]
     Gba,
+    #[serde(rename = "PS2")]
+    Ps2,
 }
 
 impl Console {
@@ -44,6 +50,8 @@ impl Console {
             "cue" | "chd" | "pbp" => Some(Self::Ps1),
             "z64" | "n64" | "v64" => Some(Self::N64),
             "gba" => Some(Self::Gba),
+            // .cue e .chd também servem ao PS2: `identify` olha o disco para decidir
+            "iso" | "cso" | "zso" => Some(Self::Ps2),
             _ => None,
         }
     }
@@ -55,6 +63,7 @@ impl Console {
             Self::Ps1 => "Sony - PlayStation",
             Self::N64 => "Nintendo - Nintendo 64",
             Self::Gba => "Nintendo - Game Boy Advance",
+            Self::Ps2 => "Sony - PlayStation 2",
         }
     }
 }
@@ -77,9 +86,9 @@ fn content_crc(console: Console, buf: &mut [u8]) -> String {
 fn n64_to_z64(buf: &mut [u8]) {
     match buf.get(..4) {
         // .v64: pares de bytes trocados
-        Some([0x37, 0x80, 0x40, 0x12]) => buf.chunks_exact_mut(2).for_each(|c| c.swap(0, 1)),
+        Some([0x37, 0x80, 0x40, 0x12]) => buf.as_chunks_mut::<2>().0.iter_mut().for_each(|c| c.swap(0, 1)),
         // .n64: palavras de 32 bits invertidas
-        Some([0x40, 0x12, 0x37, 0x80]) => buf.chunks_exact_mut(4).for_each(|c| c.reverse()),
+        Some([0x40, 0x12, 0x37, 0x80]) => buf.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c.reverse()),
         _ => {}
     }
 }
@@ -108,8 +117,11 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Game> {
     for f in folders {
         walk(f, 0, &mut out);
     }
-    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-    out.dedup_by(|a, b| a.id == b.id);
+    // Antes de ordenar: a mesma ROM em duas pastas com nomes diferentes não fica vizinha
+    // depois da ordenação por título, e id repetido quebra a lista do hub (chave do Svelte).
+    let mut seen = HashSet::new();
+    out.retain(|g| seen.insert(g.id.clone()));
+    out.sort_by_key(|g| g.title.to_lowercase());
     out
 }
 
@@ -121,10 +133,15 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<Game>) {
         if name.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        // segue links; FIFO, socket e dispositivo ficam de fora (abrir um FIFO trava)
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        if meta.is_dir() {
             if depth < 4 {
                 walk(&p, depth + 1, out);
             }
+            continue;
+        }
+        if !meta.is_file() {
             continue;
         }
         if let Ok(Some(g)) = identify(&p) {
@@ -141,60 +158,135 @@ fn stem_of(name: &str) -> &str {
     name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name)
 }
 
+fn base_name(inner: &str) -> String {
+    Path::new(inner).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| inner.to_string())
+}
+
+/// Nome de arquivo seguro para extrair uma entrada do zip (sem pastas, sem "..").
+fn safe_base(inner: &str) -> Option<String> {
+    let name = Path::new(inner).file_name()?.to_string_lossy().into_owned();
+    (!name.is_empty() && !name.starts_with('.')).then_some(name)
+}
+
+fn ext_of_name(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
+}
+
+/// Maior ROM de cartucho aceita (SNES/N64/GBA). As maiores reais têm 64 MB; acima disso
+/// não é ROM, e ler o tamanho declarado num zip malformado poderia esgotar a memória.
+const MAX_ROM: u64 = 128 << 20;
+
+/// Quanto de um disco dentro de .zip se lê procurando o SYSTEM.CNF (sem extrair o resto).
+const DISC_PEEK: u64 = 64 << 20;
+
+/// Lê até `MAX_ROM` bytes, sem reservar memória pelo tamanho que o arquivo diz ter.
+fn read_rom(r: impl Read) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.take(MAX_ROM).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// PS1 ou PS2? O SYSTEM.CNF decide; sem ele vale a extensão.
+fn apply_disc(console: Console, disc: Option<&disc::Disc>) -> Console {
+    match disc {
+        Some(d) if d.ps2 => Console::Ps2,
+        Some(_) if console == Console::Ps2 => Console::Ps1,
+        _ => console,
+    }
+}
+
 /// Identifica um arquivo. `Ok(None)` quando não é jogo de um console suportado.
 pub fn identify(path: &Path) -> Result<Option<Game>> {
     let ext = ext_of(path);
+    if !std::fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
     if ext == "zip" {
         let mut z = zip::ZipArchive::new(File::open(path)?)?;
         for i in 0..z.len() {
             let f = z.by_index_raw(i)?;
             let inner = f.name().to_string();
-            let iext = inner.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-            let Some(console) = Console::from_ext(&iext) else { continue };
-            if console == Console::Ps1 {
-                drop(f);
-                return Ok(Some(ps1_in_zip(&mut z, path, &inner)?));
-            }
+            let Some(console) = Console::from_ext(&ext_of_name(&inner)) else { continue };
             let size = f.size();
+            drop(f);
+            if matches!(console, Console::Ps1 | Console::Ps2) {
+                return Ok(Some(disc_in_zip(&mut z, path, i, &inner, console)?));
+            }
+            if size > MAX_ROM {
+                continue;
+            }
             // Só lê o arquivo quando o CRC do zip não serve (cabeçalho do SNES, N64 fora de ordem).
             let id = if (console == Console::Snes && size % 1024 == 512) || console == Console::N64 {
-                drop(f);
-                let mut buf = Vec::with_capacity(size as usize);
-                z.by_index(i)?.read_to_end(&mut buf)?;
-                content_crc(console, &mut buf)
+                content_crc(console, &mut read_rom(z.by_index(i)?)?)
             } else {
-                format!("{:08x}", f.crc32())
+                format!("{:08x}", z.by_index_raw(i)?.crc32())
             };
-            let base = Path::new(&inner).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(inner.clone());
-            return Ok(Some(make_game(id, stem_of(&base), console, path, Some(inner), size)));
+            return Ok(Some(make_game(id, stem_of(&base_name(&inner)), console, path, Some(inner), size)));
         }
         return Ok(None);
     }
-    let Some(console) = Console::from_ext(&ext) else { return Ok(None) };
+    let Some(mut console) = Console::from_ext(&ext) else { return Ok(None) };
+    // (o metadata de cima já garantiu arquivo comum: um FIFO aqui travaria a leitura)
     let size = std::fs::metadata(path)?.len();
+    // Discos: o mesmo formato serve a PS1 e PS2. O SYSTEM.CNF diz qual é (BOOT2 = PS2)
+    // e traz o código do jogo (ex.: SLUS_209.46), que vira o id.
+    let disc = match ext.as_str() {
+        "iso" => disc::read_iso(path),
+        "cue" => disc::read_cue(path),
+        "chd" => disc::read_chd(path),
+        _ => None,
+    };
+    console = apply_disc(console, disc.as_ref());
     let id = match console {
-        Console::Snes | Console::N64 | Console::Gba => content_crc(console, &mut std::fs::read(path)?),
-        // Discos grandes: por enquanto o "id" é o CRC do caminho; o hash de verdade
-        // (das faixas, como no Redump) entra junto com o core de PS1.
-        Console::Ps1 => format!("p{:08x}", crc32fast::hash(path.to_string_lossy().as_bytes())),
+        Console::Snes | Console::N64 | Console::Gba if size > MAX_ROM => return Ok(None),
+        Console::Snes | Console::N64 | Console::Gba => content_crc(console, &mut read_rom(File::open(path)?)?),
+        // Discos grandes: no PS2, o código do jogo (SLUS-20946); sem ele, e no PS1 (para não
+        // mudar o id de quem já tem tempo de jogo salvo), o CRC do caminho.
+        Console::Ps2 if disc.as_ref().is_some_and(|d| d.serial.is_some()) => disc.and_then(|d| d.serial).unwrap_or_default(),
+        Console::Ps1 | Console::Ps2 => format!("p{:08x}", crc32fast::hash(path.to_string_lossy().as_bytes())),
     };
     let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Some(make_game(id, stem_of(&fname), console, path, None, size)))
 }
 
-/// PS1 dentro de um .zip (ex.: .cue + .bin). O id é o CRC32 da maior faixa, que o
-/// zip já guarda no cabeçalho e é o mesmo das DATs do Redump: não precisa ler o disco.
-fn ps1_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, entry: &str) -> Result<Game> {
+/// Disco de PlayStation dentro de um .zip (.cue + .bin, .iso, .chd). O mesmo formato serve
+/// a PS1 e PS2, então espia o SYSTEM.CNF lendo só o começo da entrada (sem extrair).
+/// PS1: o id é o CRC32 da maior faixa, que o zip já guarda no cabeçalho e é o mesmo das
+/// DATs do Redump. PS2: o código do jogo, como nos discos soltos; sem ele, o mesmo CRC.
+fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &str, console: Console) -> Result<Game> {
     let (mut total, mut best) = (0u64, (0u64, 0u32));
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
-        total += f.size();
+        total = total.saturating_add(f.size());
         if f.size() > best.0 {
             best = (f.size(), f.crc32());
         }
     }
-    let base = Path::new(entry).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(entry.to_string());
-    Ok(make_game(format!("{:08x}", best.1), stem_of(&base), Console::Ps1, path, Some(entry.to_string()), total))
+    let disc = peek_disc_in_zip(z, idx, entry);
+    let console = apply_disc(console, disc.as_ref());
+    let id = match disc.and_then(|d| d.serial) {
+        Some(serial) if console == Console::Ps2 => serial,
+        _ => format!("{:08x}", best.1),
+    };
+    Ok(make_game(id, stem_of(&base_name(entry)), console, path, Some(entry.to_string()), total))
+}
+
+/// SYSTEM.CNF de um disco dentro do zip, lendo no máximo `DISC_PEEK` bytes da entrada.
+/// Qualquer erro vira `None` (fica a extensão): um zip estranho não some da biblioteca.
+fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> Option<disc::Disc> {
+    match ext_of_name(entry).as_str() {
+        "iso" => disc::from_image(disc::Prefix::new(z.by_index(idx).ok()?, DISC_PEEK)),
+        "chd" => disc::chd_from(disc::Prefix::new(z.by_index(idx).ok()?, DISC_PEEK)),
+        "cue" => {
+            let mut text = String::new();
+            z.by_index(idx).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
+            let want = base_name(disc::cue_file(&text)?);
+            // o materialize achata as pastas do zip, então a faixa é achada pelo nome do arquivo
+            let j = (0..z.len()).find(|&j| z.by_index_raw(j).is_ok_and(|f| !f.is_dir() && base_name(f.name()) == want))?;
+            disc::from_image(disc::Prefix::new(z.by_index(j).ok()?, DISC_PEEK))
+        }
+        _ => None,
+    }
 }
 
 fn make_game(id: String, name: &str, console: Console, path: &Path, inner: Option<String>, size: u64) -> Game {
@@ -278,40 +370,82 @@ pub fn thumbnail_name(name: &str) -> String {
 
 /// Caminho de arquivo que o core consegue abrir: o próprio arquivo, ou o jogo
 /// extraído do `.zip` para `cache_dir` (reaproveitado nas próximas vezes).
+///
+/// A pasta no cache leva o CRC32 do conteúdo: dois zips com um arquivo de mesmo nome e
+/// tamanho (uma tradução ao lado do original) não podem abrir um o jogo do outro.
 pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
     if ext_of(path) != "zip" {
         return Ok(path.to_path_buf());
     }
     let mut z = zip::ZipArchive::new(File::open(path)?)?;
     for i in 0..z.len() {
-        let mut f = z.by_index(i)?;
-        let inner = f.name().to_string();
-        let base = Path::new(&inner).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let iext = base.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-        match Console::from_ext(&iext) {
-            Some(Console::Snes | Console::N64 | Console::Gba) => {}
-            Some(Console::Ps1) => {
-                drop(f);
-                return extract_all(&mut z, path, cache_dir, &base);
-            }
+        let f = z.by_index_raw(i)?;
+        let Some(base) = safe_base(f.name()) else { continue };
+        let (size, crc) = (f.size(), f.crc32());
+        drop(f);
+        match Console::from_ext(&ext_of_name(&base)) {
+            // mesmo critério do `identify`, para os dois escolherem a mesma entrada
+            Some(Console::Snes | Console::N64 | Console::Gba) if size > MAX_ROM => continue,
+            Some(Console::Snes | Console::N64 | Console::Gba | Console::Ps2) => {}
+            // .cue/.chd: disco de várias faixas, extrai tudo junto
+            Some(Console::Ps1) => return extract_all(&mut z, cache_dir, &base),
             None => continue,
         }
-        std::fs::create_dir_all(cache_dir)?;
-        let out = cache_dir.join(&base);
-        if out.metadata().map(|m| m.len() == f.size()).unwrap_or(false) {
+        let dir = cache_dir.join(format!("{crc:08x}"));
+        let out = dir.join(&base);
+        if out.metadata().is_ok_and(|m| m.is_file() && m.len() == size) {
             return Ok(out);
         }
-        let tmp = out.with_extension("part");
-        io::copy(&mut f, &mut File::create(&tmp)?)?;
-        std::fs::rename(&tmp, &out)?;
+        std::fs::create_dir_all(&dir)?;
+        extract_to(&mut z.by_index(i)?, &dir, &base)?;
         return Ok(out);
     }
     Err(Error::EmptyArchive(path.to_path_buf()))
 }
 
+/// Extrai para `dir/base` via um temporário com nome próprio (`.<base>.<pid>.part`):
+/// `with_extension("part")` faria Jogo.sfc e Jogo.gba disputarem o mesmo temporário.
+fn extract_to(f: &mut impl Read, dir: &Path, base: &str) -> io::Result<()> {
+    let tmp = dir.join(format!(".{base}.{}.part", std::process::id()));
+    let res = (|| {
+        let mut out = File::create(&tmp)?;
+        io::copy(f, &mut out)?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, dir.join(base))
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Grava `bytes` em `path` sem deixar o arquivo pela metade se o programa cair no meio:
+/// escreve num temporário na mesma pasta e troca com `rename` (atômico no mesmo disco).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "caminho sem nome de arquivo"))?;
+    // pid + contador: dois processos (hub e runtime) ou duas threads não dividem o temporário
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{}.{}.{n}.tmp", name.to_string_lossy(), std::process::id()));
+    let res = (|| {
+        let mut f = File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn titles() {
@@ -347,7 +481,7 @@ mod tests {
             std::io::Write::write_all(&mut w, &rom).unwrap();
             w.finish().unwrap();
         }
-        let games = scan(&[dir.clone()]);
+        let games = scan(std::slice::from_ref(&dir));
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, format!("{:08x}", crc32fast::hash(&rom)));
         assert_eq!(games[0].title, "Test Game");
@@ -375,6 +509,7 @@ mod tests {
         assert_eq!(content_crc(Console::N64, &mut n64), want);
         assert_eq!(Console::from_ext("z64"), Some(Console::N64));
         assert_eq!(Console::from_ext("gba"), Some(Console::Gba));
+        assert_eq!(Console::from_ext("iso"), Some(Console::Ps2));
     }
 
     #[test]
@@ -393,7 +528,7 @@ mod tests {
             std::io::Write::write_all(&mut w, cue).unwrap();
             w.finish().unwrap();
         }
-        let games = scan(&[dir.clone()]);
+        let games = scan(std::slice::from_ref(&dir));
         assert_eq!(games.len(), 1);
         let g = &games[0];
         assert_eq!(g.console, Console::Ps1);
@@ -404,6 +539,134 @@ mod tests {
         assert_eq!(std::fs::read(out.with_extension("bin")).unwrap(), bin);
         // segunda vez reaproveita o que já foi extraído
         assert_eq!(materialize(&zp, &dir.join("cache")).unwrap(), out);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("arkan-lib-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut w = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, data) in files {
+            w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn dedup_non_adjacent() {
+        let dir = test_dir("dedup");
+        let rom: Vec<u8> = (0..4096u32).map(|i| (i % 249) as u8).collect();
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        // mesmo conteúdo, nomes que ficam longe na ordem por título, com outro jogo no meio
+        std::fs::write(dir.join("a/Aaa.sfc"), &rom).unwrap();
+        std::fs::write(dir.join("a/Mmm.sfc"), vec![7u8; 4096]).unwrap();
+        std::fs::write(dir.join("b/Zzz.sfc"), &rom).unwrap();
+        let games = scan(&[dir.join("a"), dir.join("b")]);
+        assert_eq!(games.len(), 2);
+        let ids: HashSet<_> = games.iter().map(|g| &g.id).collect();
+        assert_eq!(ids.len(), 2);
+        // fica o primeiro encontrado
+        assert!(games.iter().any(|g| g.title == "Aaa"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn materialize_same_name_different_zips() {
+        let dir = test_dir("collide");
+        let orig = vec![1u8; 8192];
+        let hack = vec![2u8; 8192];
+        std::fs::create_dir_all(dir.join("x")).unwrap();
+        std::fs::create_dir_all(dir.join("y")).unwrap();
+        let (za, zb) = (dir.join("x/Jogo.zip"), dir.join("y/Jogo (Traducao).zip"));
+        write_zip(&za, &[("Jogo.sfc", &orig)]);
+        write_zip(&zb, &[("Jogo.sfc", &hack)]);
+        let cache = dir.join("cache");
+        let a = materialize(&za, &cache).unwrap();
+        let b = materialize(&zb, &cache).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), orig);
+        assert_eq!(std::fs::read(&b).unwrap(), hack);
+        // e de novo, já no cache, cada um continua com o seu
+        assert_eq!(std::fs::read(materialize(&za, &cache).unwrap()).unwrap(), orig);
+
+        // discos com o mesmo nome em pastas diferentes também
+        let cue = b"FILE \"D.bin\" BINARY\n";
+        let (da, db) = (dir.join("x/D.zip"), dir.join("y/D.zip"));
+        write_zip(&da, &[("D.cue", cue), ("D.bin", &orig)]);
+        write_zip(&db, &[("D.cue", cue), ("D.bin", &hack)]);
+        let a = materialize(&da, &cache).unwrap();
+        let b = materialize(&db, &cache).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(a.with_extension("bin")).unwrap(), orig);
+        assert_eq!(std::fs::read(b.with_extension("bin")).unwrap(), hack);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ps2_iso_in_zip() {
+        let dir = test_dir("ps2zip");
+        let iso = disc::tests::iso("BOOT2 = cdrom0:\\SLUS_209.46;1\n", 2048, 0);
+        let zp = dir.join("God of War (USA).zip");
+        write_zip(&zp, &[("God of War (USA).iso", &iso)]);
+        let g = identify(&zp).unwrap().unwrap();
+        assert_eq!(g.console, Console::Ps2);
+        assert_eq!(g.id, "SLUS-20946");
+
+        // .cue/.bin de PS2 no zip não é mais confundido com PS1
+        let bin = disc::tests::iso("BOOT2 = cdrom0:\\SLES_123.45;1\n", 2352, 24);
+        let zp = dir.join("Outro (Europe).zip");
+        write_zip(&zp, &[("Outro (Europe).cue", b"FILE \"Outro (Europe).bin\" BINARY\n"), ("Outro (Europe).bin", &bin)]);
+        let g = identify(&zp).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str()), (Console::Ps2, "SLES-12345"));
+
+        // e um .iso de PS1 no zip vira PS1, com o CRC da maior entrada
+        let iso1 = disc::tests::iso("BOOT = cdrom:\\SCUS_944.26;1\n", 2048, 0);
+        let zp = dir.join("Velho (USA).zip");
+        write_zip(&zp, &[("Velho (USA).iso", &iso1)]);
+        let g = identify(&zp).unwrap().unwrap();
+        assert_eq!((g.console, g.id), (Console::Ps1, format!("{:08x}", crc32fast::hash(&iso1))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_skips_fifo() {
+        let dir = test_dir("fifo");
+        // um FIFO com nome de jogo travaria a busca para sempre no open/read
+        let ok = std::process::Command::new("mkfifo").arg(dir.join("Preso.iso")).status().is_ok_and(|s| s.success());
+        if ok {
+            std::fs::write(dir.join("faixa.bin"), b"x").unwrap();
+            std::process::Command::new("mkfifo").arg(dir.join("faixa2.bin")).status().unwrap();
+            std::fs::write(dir.join("Preso2.cue"), "FILE \"faixa2.bin\" BINARY\n").unwrap();
+            let games = scan(std::slice::from_ref(&dir));
+            assert_eq!(games.len(), 1); // só o .cue, sem disco legível (fica PS1)
+            assert_eq!(identify(&dir.join("Preso.iso")).unwrap().map(|g| g.id), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_replaces() {
+        let dir = test_dir("atomic");
+        let p = dir.join("sub/video.json");
+        write_atomic(&p, b"um").unwrap();
+        write_atomic(&p, b"dois").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"dois");
+        // não sobra temporário na pasta
+        assert_eq!(std::fs::read_dir(dir.join("sub")).unwrap().count(), 1);
+
+        let v = Video { ps2_resolution: 3, ..Video::default() };
+        v.save(&dir).unwrap();
+        assert_eq!(Video::load(&dir).ps2_resolution, 2);
+        std::fs::write(Video::path(&dir), br#"{"scale": 2}"#).unwrap();
+        assert_eq!(Video::load(&dir), Video { scale: 2, ..Video::default() });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -421,11 +684,13 @@ pub struct Video {
     pub fullscreen: bool,
     /// Tamanho inicial da janela, em múltiplos da resolução do console.
     pub scale: u32,
+    /// Resolução interna do PS2, em múltiplos da nativa: 1, 2, 4 ou 8.
+    pub ps2_resolution: u32,
 }
 
 impl Default for Video {
     fn default() -> Self {
-        Self { scanlines: false, fullscreen: false, scale: 3 }
+        Self { scanlines: false, fullscreen: false, scale: 3, ps2_resolution: 1 }
     }
 }
 
@@ -440,23 +705,33 @@ impl Video {
             .and_then(|b| serde_json::from_slice::<Video>(&b).ok())
             .map(|mut v| {
                 v.scale = v.scale.clamp(1, 8);
+                // só potências de 2 (o que o core aceita); arredonda para baixo, que pesa menos
+                let r = v.ps2_resolution.clamp(1, 8);
+                v.ps2_resolution = 1 << (31 - r.leading_zeros());
                 v
             })
             .unwrap_or_default()
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(data)?;
-        std::fs::write(Self::path(data), serde_json::to_vec_pretty(self).expect("serializa"))
+        // atômico: hub e runtime gravam este arquivo, e um meio-escrito voltaria ao padrão
+        write_atomic(&Self::path(data), &serde_json::to_vec_pretty(self).expect("serializa"))
     }
 }
 
-/// Extrai todos os arquivos do .zip (disco de PS1: .cue + faixas) para
-/// `<cache>/<nome do zip>/` e devolve o caminho do arquivo principal (`main`).
-/// Arquivos já extraídos com o mesmo tamanho são reaproveitados.
-fn extract_all(z: &mut zip::ZipArchive<File>, path: &Path, cache_dir: &Path, main: &str) -> Result<PathBuf> {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "disco".into());
-    let dir = cache_dir.join(stem);
+/// Extrai todos os arquivos do .zip (disco: .cue + faixas) para `<cache>/<chave>/` e
+/// devolve o caminho do arquivo principal (`main`). A chave é o CRC32 dos nomes e CRCs de
+/// todas as entradas: só o mesmo conjunto de arquivos cai na mesma pasta, então dentro
+/// dela basta o tamanho para reaproveitar o que já foi extraído.
+fn extract_all(z: &mut zip::ZipArchive<File>, cache_dir: &Path, main: &str) -> Result<PathBuf> {
+    let mut key = crc32fast::Hasher::new();
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i)?;
+        key.update(f.name().as_bytes());
+        key.update(&f.crc32().to_le_bytes());
+        key.update(&f.size().to_le_bytes());
+    }
+    let dir = cache_dir.join(format!("{:08x}", key.finalize()));
     std::fs::create_dir_all(&dir)?;
     for i in 0..z.len() {
         let mut f = z.by_index(i)?;
@@ -464,14 +739,12 @@ fn extract_all(z: &mut zip::ZipArchive<File>, path: &Path, cache_dir: &Path, mai
             continue;
         }
         // achata as pastas internas: o .cue referencia as faixas pelo nome
-        let Some(base) = Path::new(f.name()).file_name().map(|s| s.to_owned()) else { continue };
+        let Some(base) = safe_base(f.name()) else { continue };
         let out = dir.join(&base);
-        if out.metadata().map(|m| m.len() == f.size()).unwrap_or(false) {
+        if out.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size()) {
             continue;
         }
-        let tmp = dir.join(format!(".{}.part", base.to_string_lossy()));
-        io::copy(&mut f, &mut File::create(&tmp)?)?;
-        std::fs::rename(&tmp, &out)?;
+        extract_to(&mut f, &dir, &base)?;
     }
     Ok(dir.join(main))
 }
