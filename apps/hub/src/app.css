@@ -26,6 +26,8 @@ svg{display:block}
 .bg .layer{position:absolute;inset:-40px;animation:bgin .6s ease both;filter:blur(22px) saturate(1.15) brightness(.9)}
 @keyframes bgin{from{opacity:0}}
 .shade{position:absolute;inset:0;pointer-events:none}
+/* grão bem leve por cima dos degradês escuros: quebra as faixas que os 8 bits por cor formam */
+.shade::after{content:'';position:absolute;inset:0;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
 
 /* barra de cima */
 .top{position:absolute;top:22px;left:40px;right:40px;display:flex;align-items:center;z-index:5}
@@ -188,7 +190,7 @@ svg{display:block}
 .kr{display:flex;justify-content:space-between;gap:12px;padding:9px 12px;border-radius:8px;background:var(--glass);margin-bottom:6px;font-size:13px}
 .kr span:last-child{color:var(--dim);text-align:right}
 .kb{font:500 12px 'Geist Mono'}
-.opt .val{max-width:55%;overflow:hidden;text-overflow:ellipsis}
+.opt .val{max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}
 .raform .li{margin-bottom:8px}
 .raform .lab{width:70px;flex:none;font-size:13px;color:var(--dim)}
 
@@ -240,3 +242,42 @@ svg{display:block}
 .ac .m b{font:500 12.5px 'Geist Mono'}
 .ac.got .m b{color:#f2c14e}
 .ac .m small{font:400 11px 'Geist Mono';color:var(--dim)}
+
+/* texto que não cabe (lib/marquee.ts): vai até o fim, para, volta. Títulos sempre; o resto
+   só no item em foco, para a tela não ficar cheia de coisas andando */
+.mq{text-overflow:clip!important}
+.gtitle h1.mq,.ahead h2.mq,:focus .mq,:focus.mq{animation:mq var(--mqd,6s) ease-in-out infinite alternate}
+@keyframes mq{0%,12%{text-indent:0}88%,100%{text-indent:var(--mq,0)}}
+
+/* console sem jogos: fundo com a cara do console (cores e formas próprias, sem logos) */
+.cbg{position:absolute;inset:0;animation:bgin .6s ease both;background:radial-gradient(900px 600px at 78% 30%,var(--a),transparent 70%),radial-gradient(700px 500px at 10% 0%,var(--b),transparent 70%),var(--base)}
+.cbg .wm{position:absolute;right:56px;top:84px;font:700 230px/1 Figtree;letter-spacing:-.05em;color:transparent;-webkit-text-stroke:1.5px rgba(255,255,255,.08);white-space:nowrap;user-select:none}
+.cbg .motif{position:absolute;inset:0}
+.c-snes{--base:#120f1c;--a:rgba(124,98,201,.45);--b:rgba(186,170,230,.18)}
+.c-snes .motif{background:
+  radial-gradient(circle at 1010px 110px,#b9a9e6 0 34px,transparent 35px),
+  radial-gradient(circle at 940px 180px,#8f7bd1 0 34px,transparent 35px),
+  radial-gradient(circle at 1080px 180px,#d4cbee 0 34px,transparent 35px),
+  radial-gradient(circle at 1010px 250px,#6c58b5 0 34px,transparent 35px);opacity:.55;filter:drop-shadow(0 10px 30px rgba(80,60,160,.6))}
+.c-ps1{--base:#121214;--a:rgba(150,150,160,.28);--b:rgba(200,200,210,.1)}
+.c-ps1 .motif{background:repeating-radial-gradient(circle at 1000px 200px,transparent 0 10px,rgba(255,255,255,.08) 10px 11px);-webkit-mask:radial-gradient(circle at 1000px 200px,#000 0 240px,transparent 241px);mask:radial-gradient(circle at 1000px 200px,#000 0 240px,transparent 241px)}
+.c-ps2{--base:#060b1e;--a:rgba(30,70,200,.5);--b:rgba(70,140,255,.16)}
+.c-ps2 .motif{background:repeating-radial-gradient(circle at 1000px 200px,transparent 0 8px,rgba(110,160,255,.13) 8px 9px),radial-gradient(circle at 1000px 200px,rgba(120,170,255,.25) 0 36px,transparent 37px);-webkit-mask:radial-gradient(circle at 1000px 200px,#000 0 250px,transparent 251px);mask:radial-gradient(circle at 1000px 200px,#000 0 250px,transparent 251px)}
+.c-n64{--base:#0e0e12;--a:rgba(40,40,60,.4);--b:rgba(255,255,255,.04)}
+.c-n64 .motif{background:radial-gradient(260px 220px at 900px 120px,rgba(230,60,60,.45),transparent 70%),radial-gradient(260px 220px at 1120px 140px,rgba(240,200,40,.4),transparent 70%),radial-gradient(260px 220px at 920px 330px,rgba(40,170,90,.4),transparent 70%),radial-gradient(260px 220px at 1130px 340px,rgba(50,100,230,.45),transparent 70%);filter:saturate(1.2)}
+.c-gba{--base:#0f0d22;--a:rgba(90,70,210,.45);--b:rgba(150,130,255,.14)}
+.c-gba .motif{background:linear-gradient(rgba(255,255,255,.05) 1px,transparent 1px) 0 0/12px 12px,linear-gradient(90deg,rgba(255,255,255,.05) 1px,transparent 1px) 0 0/12px 12px;-webkit-mask:radial-gradient(500px 340px at 80% 32%,#000,transparent 75%);mask:radial-gradient(500px 340px at 80% 32%,#000,transparent 75%)}
+.cta{position:absolute;left:96px;top:620px;z-index:3;padding:10px 18px 10px 14px}
+.cta svg{width:18px;height:18px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round}
+
+/* Adicionar jogos: o seletor de pastas é a ação principal */
+.pick{display:flex;align-items:center;gap:16px;width:100%;text-align:left;padding:18px 20px;border-radius:14px;background:#fff;color:#000;margin-top:4px}
+.pick:focus{box-shadow:0 0 0 3px #000,0 0 0 6px #fff}
+.pick:disabled{opacity:.7;cursor:default}
+.pick .ico{display:grid;place-items:center;width:46px;height:46px;border-radius:12px;background:#000;flex-shrink:0}
+.pick svg{width:24px;height:24px;stroke:#fff;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.pick>span:last-child{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:rgba(0,0,0,.6)}
+.pick b{font-size:16px;font-weight:600;color:#000}
+.li .v.add{color:#7ee08a}
+.li .dim{color:var(--dim);font-size:13px}
+.src>span:first-child{gap:2px;min-width:0}

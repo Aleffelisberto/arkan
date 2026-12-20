@@ -243,6 +243,8 @@ impl Hub {
             .collect();
         serde_json::json!({
             "folders": self.config.folders,
+            // jogos por pasta, para a tela "Adicionar jogos" mostrar o que cada uma trouxe
+            "folder_games": self.config.folders.iter().map(|f| self.games.iter().filter(|g| g.path.starts_with(f)).count()).collect::<Vec<_>>(),
             "games": games,
             // pid: o app traz a janela do jogo para a frente quando o usuário volta para o Arkan
             "playing": self.playing.as_ref().map(|p| serde_json::json!({"id": p.id, "title": p.title, "for": p.started.elapsed().as_secs(), "pid": p.pid})),
@@ -791,6 +793,32 @@ fn json(v: serde_json::Value, code: u16) -> Resp {
         .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
 }
 
+/// Abre o seletor de pastas do sistema. `Ok(None)` quando a pessoa cancela.
+/// No Mac usa o `choose folder` do AppleScript; no Linux, zenity ou kdialog.
+fn pick_folder() -> Result<Option<String>, String> {
+    use std::process::Command;
+    let prompt = "Escolha a pasta onde estão seus jogos";
+    let tries: Vec<Command> = if cfg!(target_os = "macos") {
+        let mut c = Command::new("osascript");
+        c.args(["-e", &format!("POSIX path of (choose folder with prompt \"{prompt}\" default location (path to home folder))")]);
+        vec![c]
+    } else if cfg!(target_os = "linux") {
+        let mut z = Command::new("zenity");
+        z.args(["--file-selection", "--directory", &format!("--title={prompt}")]);
+        let mut k = Command::new("kdialog");
+        k.args(["--getexistingdirectory", "~", "--title", prompt]);
+        vec![z, k]
+    } else {
+        vec![]
+    };
+    for mut c in tries {
+        let Ok(out) = c.output() else { continue }; // programa não instalado: tenta o próximo
+        let path = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+        return Ok((out.status.success() && !path.is_empty()).then_some(path));
+    }
+    Err("este sistema não tem seletor de pastas; digite o caminho".into())
+}
+
 fn err(e: impl std::fmt::Display) -> Resp {
     json(serde_json::json!({"error": e.to_string()}), 400)
 }
@@ -893,6 +921,10 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             let added = lock(hub).config.folders.clone();
             json(suggestions(&added), 200)
         }
+        (Method::Post, "/api/pick") => match pick_folder() {
+            Ok(path) => json(serde_json::json!({ "path": path }), 200),
+            Err(e) => err(e),
+        },
         (Method::Get, "/api/cover") => {
             let q = |k| covers::query_param(&url, k).unwrap_or_default();
             let data = lock(hub).data.clone();

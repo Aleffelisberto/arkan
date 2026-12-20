@@ -1,6 +1,7 @@
 //! Menu do Arkan durante o jogo: painel lateral que pausa o jogo (como no protótipo).
 
 use crate::overlay::{Canvas, Fonts, Rgba, Weight, BLACK, DIM, RED, WHITE};
+use crate::battery::{Battery, LOW};
 use arkan_cheevos::GameProgress;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,7 +74,14 @@ impl Menu {
 }
 
 /// Desenha o painel. `s` é a escala da tela (HiDPI).
-pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], sel: usize) {
+/// Dicas do rodapé: só confirmar e voltar (setas e direcional não precisam de explicação), com
+/// os botões do controle se foi ele que mexeu no menu por último.
+fn hint_keys(pad: bool) -> (&'static str, &'static str) {
+    if pad { ("A", "B") } else { ("Enter", "Esc") }
+}
+
+#[allow(clippy::too_many_arguments)] // tudo o que o painel mostra; agrupar num struct só esconderia isso
+pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], sel: usize, pad_keys: bool, bat: Option<Battery>) {
     let (w, h) = (c.w as f32, c.h as f32);
     c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 110]);
 
@@ -86,6 +94,9 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
     let inner = pw - pad * 2.0;
     let mut y = 40.0 * s;
     c.text(f, Weight::Medium, 11.0 * s, x0 + pad, y, DIM, "PAUSADO");
+    if let Some(b) = bat {
+        battery(c, f, s, w - pad, y, b);
+    }
     y += 28.0 * s;
     for line in f.wrap(Weight::Medium, 19.0 * s, title, inner, 2) {
         c.text(f, Weight::Medium, 19.0 * s, x0 + pad, y, WHITE, &line);
@@ -141,14 +152,38 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
         }
     }
 
-    let hint = "↑↓ escolher   Enter confirmar   Esc voltar ao jogo";
+    let (ok, back) = hint_keys(pad_keys);
+    let hint = format!("{ok} confirmar   {back} voltar ao jogo");
     let hs = 11.5 * s;
-    let hw = f.measure(Weight::Regular, hs, hint);
+    let hw = f.measure(Weight::Regular, hs, &hint);
     let hx = if hw <= inner { x0 + pad } else { x0 + 8.0 * s };
-    c.text(f, Weight::Regular, hs, hx, h - 22.0 * s, [255, 255, 255, 110], hint);
+    c.text(f, Weight::Regular, hs, hx, h - 22.0 * s, [255, 255, 255, 110], &hint);
 }
 
 /// Aviso curto no canto inferior esquerdo ("Estado salvo").
+/// Bateria no canto do menu: ícone com o nível e a porcentagem, alinhados à direita em `right`.
+/// Fica vermelha quando está fraca e fora da tomada; verde na tomada.
+fn battery(c: &mut Canvas, f: &mut Fonts, s: f32, right: f32, base: f32, b: Battery) {
+    let low = !b.plugged && b.pct <= LOW;
+    let col = if low { RED } else { DIM };
+    let label = if b.plugged { format!("{}% · na tomada", b.pct) } else { format!("{}%", b.pct) };
+    let fs = 11.0 * s;
+    let tw = f.measure(Weight::Medium, fs, &label);
+    c.text(f, Weight::Medium, fs, right - tw, base, col, &label);
+    // corpo 20×10 com o polo à direita, a uns 6 px do texto
+    let (bw, bh) = (20.0 * s, 10.0 * s);
+    let (x, y) = (right - tw - 8.0 * s - bw - 2.0 * s, base - fs * 0.36 - bh / 2.0);
+    let t = (1.2 * s).max(1.0);
+    c.rect(x, y, bw, bh, 2.5 * s, col);
+    c.rect(x + t, y + t, bw - 2.0 * t, bh - 2.0 * t, 1.5 * s, [12, 12, 16, 255]);
+    c.rect(x + bw, y + bh * 0.3, 2.0 * s, bh * 0.4, 0.0, col);
+    let fill = (bw - 4.0 * t) * (b.pct.min(100) as f32 / 100.0).max(0.08);
+    let fc = if low { RED } else if b.plugged { GREEN } else { WHITE };
+    c.rect(x + 2.0 * t, y + 2.0 * t, fill, bh - 4.0 * t, 1.0 * s, fc);
+}
+
+const GREEN: Rgba = [126, 224, 138, 255];
+
 pub fn toast(c: &mut Canvas, f: &mut Fonts, s: f32, msg: &str) {
     let fs = 14.0 * s;
     let tw = f.measure(Weight::Medium, fs, msg);
@@ -185,7 +220,7 @@ impl CheevoView {
 
 /// Desenha a lista de conquistas. `when` transforma o momento do desbloqueio
 /// (segundos desde 1970) em texto ("há 2 dias").
-pub fn draw_cheevos(c: &mut Canvas, f: &mut Fonts, s: f32, v: &mut CheevoView, when: impl Fn(i64) -> String) {
+pub fn draw_cheevos(c: &mut Canvas, f: &mut Fonts, s: f32, v: &mut CheevoView, pad_keys: bool, when: impl Fn(i64) -> String) {
     let (w, h) = (c.w as f32, c.h as f32);
     c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 190]);
 
@@ -266,7 +301,7 @@ pub fn draw_cheevos(c: &mut Canvas, f: &mut Fonts, s: f32, v: &mut CheevoView, w
     }
 
     let more = if v.top + visible < total { format!("   ·   {} abaixo", total - v.top - visible) } else { String::new() };
-    let hint = format!("↑↓ rolar   Esc voltar{more}");
+    let hint = format!("{} voltar{more}", hint_keys(pad_keys).1);
     c.text(f, Weight::Regular, 11.5 * s, x0 + pad, py + ph - 18.0 * s, [255, 255, 255, 110], &hint);
 }
 
@@ -290,7 +325,7 @@ mod tests {
         assert_eq!(v.sel, 4);
         let mut c = Canvas::new(800, 300);
         let mut f = Fonts::new();
-        draw_cheevos(&mut c, &mut f, 1.0, &mut v, |_| "ontem".into());
+        draw_cheevos(&mut c, &mut f, 1.0, &mut v, false, |_| "ontem".into());
         // a seleção (última) continua visível depois de desenhar
         assert!(v.top > 0 && v.top <= 4);
     }

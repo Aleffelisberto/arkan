@@ -4,6 +4,7 @@
 //! (Tauri) vai abrir quando o usuário apertar "Jogar".
 
 mod audio;
+mod battery;
 mod input;
 mod menu;
 mod overlay;
@@ -554,6 +555,12 @@ struct App {
     toast: Option<(String, Instant)>,
     /// Avisos esperando a vez (conquistas chegam enquanto outro aviso está na tela).
     toasts: std::collections::VecDeque<(String, Duration)>,
+    /// bateria do computador (None em desktop), lida por uma thread a cada minuto
+    battery: std::sync::Arc<std::sync::Mutex<Option<battery::Battery>>>,
+    battery_seen: Option<battery::Battery>,
+    /// menor faixa já avisada nesta descarga (20, depois 10); volta a 100 na tomada
+    battery_warned: u8,
+    next_battery: Instant,
     /// RetroAchievements (modo casual), se o usuário entrou na conta pelo hub.
     cheevos: Option<arkan_cheevos::Session>,
     /// Jogo à espera da memória do core para ligar as conquistas (o Mupen64Plus-Next
@@ -600,6 +607,8 @@ struct App {
     cmd_held: bool,
     /// Em tela cheia o cursor some depois de um tempo parado e volta ao mexer o mouse.
     cursor_hidden: bool,
+    /// O menu foi usado pelo controle por último: as dicas do rodapé mostram A/B, não Enter/Esc.
+    pad_nav: bool,
     cursor_moved: Instant,
     /// Carregar o estado de "continuar" assim que o jogo puder.
     pending_resume: bool,
@@ -681,9 +690,14 @@ impl App {
             next_claim: Instant::now(),
             cmd_held: false,
             cursor_hidden: false,
+            pad_nav: false,
             cursor_moved: Instant::now(),
             pending_resume: false,
             toasts: Default::default(),
+            battery: battery::watch(),
+            battery_seen: None,
+            battery_warned: 100,
+            next_battery: Instant::now(),
             cheevos: None,
             cheevos_rom: None,
             cheevo_progress: None,
@@ -871,6 +885,30 @@ impl App {
                 eprintln!("{msg}");
                 self.queue_toast(msg, Duration::from_secs(5));
             }
+        }
+    }
+
+    /// Atualiza a bateria do menu e avisa uma vez ao passar de 20% e de 10% fora da tomada.
+    fn check_battery(&mut self) {
+        let b = self.battery.lock().ok().and_then(|g| *g);
+        if b != self.battery_seen {
+            self.battery_seen = b;
+            self.dirty |= self.menu.open;
+        }
+        let Some(b) = b else { return };
+        if b.plugged {
+            self.battery_warned = 100;
+            return;
+        }
+        let band = if b.pct <= 10 { 10 } else if b.pct <= battery::LOW { battery::LOW } else { return };
+        if band < self.battery_warned {
+            self.battery_warned = band;
+            let msg = if band == 10 {
+                format!("Bateria em {}% · ligue o carregador para não perder o jogo", b.pct)
+            } else {
+                format!("Bateria em {}% · bom ligar o carregador", b.pct)
+            };
+            self.queue_toast(msg, Duration::from_secs(6));
         }
     }
 
@@ -1320,9 +1358,9 @@ impl App {
                     let at = UNIX_EPOCH + Duration::from_secs(t.max(0) as u64);
                     ago(now.duration_since(at).unwrap_or_default())
                 };
-                menu::draw_cheevos(&mut c, &mut self.fonts, s, v, when);
+                menu::draw_cheevos(&mut c, &mut self.fonts, s, v, self.pad_nav, when);
             } else if self.menu.open {
-                menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel);
+                menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel, self.pad_nav, self.battery_seen);
             }
             if let Some((msg, _)) = &self.toast {
                 menu::toast(&mut c, &mut self.fonts, s, msg);
@@ -1560,6 +1598,10 @@ impl ApplicationHandler for App {
                         _ => None,
                     };
                     if let (true, Some(n)) = (pressed, nav) {
+                        if self.pad_nav {
+                            self.pad_nav = false;
+                            self.dirty = true;
+                        }
                         self.menu_nav(n, el);
                     }
                     return;
@@ -1585,6 +1627,10 @@ impl ApplicationHandler for App {
             arkan_pad::claim_system_buttons();
         }
         for n in self.input.take_nav() {
+            if !self.pad_nav {
+                self.pad_nav = true;
+                self.dirty = true;
+            }
             self.menu_nav(n, el);
         }
         let now = Instant::now();
@@ -1601,6 +1647,10 @@ impl ApplicationHandler for App {
             }
         }
         self.cheevo_events();
+        if now >= self.next_battery {
+            self.next_battery = now + Duration::from_secs(5);
+            self.check_battery();
+        }
         if self.toast.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.toast = None;
             self.dirty = true;

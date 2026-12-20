@@ -348,3 +348,14 @@ Registro das decisões tomadas antes do código, para consulta.
   atuais (as fontes do PS5, Xbox e Switch são proprietárias); a Geist Mono segue nos números
   e atalhos. O menu do jogo usa a mesma Figtree.
 - **Cursor some em tela cheia** depois de 2 s parado e volta ao mexer o mouse.
+- **Adicionar jogos pelo seletor do sistema:** a ação principal da tela é "Escolher pasta",
+  que abre o seletor de pastas do próprio sistema (`/api/pick`: `choose folder` do AppleScript
+  no Mac, zenity ou kdialog no Linux). Sem seletor, a pessoa digita o caminho. As sugestões só
+  mostram pastas com jogo que ainda não estão na biblioteca, e as que já estão aparecem uma vez,
+  com quantos jogos trouxeram. Formatos de arquivo saíram da tela.
+- **Console vazio com cara própria:** filtrar um console sem jogos mostra um fundo com as cores
+  e uma forma que lembram o console (sem logos), o nome por extenso, o ano e um botão para
+  adicionar jogos dele.
+- **Bateria no menu do jogo:** o `arkan-run` lê a bateria a cada minuto (`pmset` no Mac,
+  `/sys/class/power_supply` no Linux), mostra no canto do menu e avisa uma vez ao passar de
+  20% e de 10% fora da tomada. Sem bateria (desktop), não mostra nada.
