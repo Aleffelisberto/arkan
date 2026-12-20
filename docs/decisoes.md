@@ -293,3 +293,16 @@ Registro das decisões tomadas antes do código, para consulta.
   porque mantém a interface própria (página 0xFF7A), que o Pro Controller original não tem, e
   só nele A↔B e X↔Y voltam para a posição e o vertical é desinvertido (medido no Nova Lite). No Linux o driver
   `hid-nintendo` do kernel já resolve, e o `arkan-pad` não faz nada.
+- **Home do controle e o jogo na janela do app (macOS).** O macOS trata o controle como de
+  jogo e usa o Home (e o Capture) para gestos do sistema, como a Central de Controle. O app e o
+  runtime pedem, pelo GameController, que esses botões fiquem com o Arkan
+  (`preferredSystemGestureState = Disabled`), refazendo o pedido a cada 2 s para pegar controles
+  conectados depois; só vale com o Arkan na frente. No macOS 26 isso não basta: o sistema só
+  entrega o Home a apps na lista "Home Button Overrides" (Ajustes → Controles de Jogo) ou com o
+  atalho do Home desligado lá, e um app não consegue se pôr nessa lista. Aberto pelo app, o `arkan-run` roda como
+  app acessório (sem ícone na Dock nem no Cmd+Tab) com o título "Arkan", cobrindo a janela do
+  hub; voltar ao app enquanto o jogo roda traz o jogo para a frente. O hub entrega o controle
+  à interface por long-poll (`/api/pad?since=N`), que responde no momento do aperto em vez de
+  esperar a próxima consulta. O atraso de segundos no som do menu vinha da música de fundo: com
+  a janela de lado os timers ficam presos, e ao voltar ela agendava todos os compassos perdidos
+  de uma vez no mesmo contexto de áudio. Agora ela recomeça do agora.

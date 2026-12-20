@@ -288,7 +288,16 @@ fn main() -> Result<()> {
     if let Some(rom) = &rom {
         app.start_cheevos(rom);
     }
-    let event_loop = EventLoop::new()?;
+    let mut builder = EventLoop::builder();
+    // Aberto pelo app do Arkan (por cima da janela dele): sem ícone próprio no Dock nem no
+    // Cmd+Tab, para parecer a mesma janela. O app traz o jogo para a frente quando o usuário
+    // volta para o Arkan.
+    #[cfg(target_os = "macos")]
+    if app.window_geom.is_some() {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+    let event_loop = builder.build()?;
     event_loop.run_app(&mut app)?;
     if app.restart {
         // Reabre o jogo no mesmo ponto com os ajustes novos (ex.: resolução do PS2, que o
@@ -497,6 +506,10 @@ struct App {
     /// Gravação em disco do ponto de "continuar" rodando em segundo plano.
     autosave_job: Option<std::thread::JoinHandle<()>>,
     rumble: rumble::Rumble,
+    /// Próxima vez de pedir ao macOS os botões Home e Captura do controle.
+    next_claim: Instant,
+    /// Cmd segurado (para o Cmd+Q).
+    cmd_held: bool,
     /// Carregar o estado de "continuar" assim que o jogo puder.
     pending_resume: bool,
 }
@@ -565,6 +578,8 @@ impl App {
             next_autosave: 0,
             autosave_job: None,
             rumble: rumble::Rumble::new(),
+            next_claim: Instant::now(),
+            cmd_held: false,
             pending_resume: false,
             toasts: Default::default(),
             cheevos: None,
@@ -1311,7 +1326,7 @@ impl ApplicationHandler for App {
         let h = (lines * self.video.scale) as f64;
         let w = (h * g.aspect() as f64).round();
         let mut attrs = Window::default_attributes()
-            .with_title(format!("Arkan · {}", self.stem))
+            .with_title(if self.window_geom.is_some() { "Arkan".to_string() } else { format!("Arkan · {}", self.stem) })
             .with_inner_size(LogicalSize::new(w, h))
             .with_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
         // aberto pelo app: ocupa o lugar exato da janela do Arkan
@@ -1356,6 +1371,11 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
+                // Cmd+Q: sem ícone no Dock (aberto pelo app) não há menu com "Sair"
+                if pressed && code == KeyCode::KeyQ && self.cmd_held {
+                    self.quit(el);
+                    return;
+                }
                 if pressed && !repeat && self.hotkey(code) {
                     return;
                 }
@@ -1375,6 +1395,7 @@ impl ApplicationHandler for App {
                 }
                 self.input.key(code, pressed);
             }
+            WindowEvent::ModifiersChanged(m) => self.cmd_held = m.state().super_key(),
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
         }
@@ -1382,6 +1403,12 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.input.poll_gamepads();
+        // o Home do controle abre o menu do Arkan, não a Central de Controle do macOS
+        #[cfg(feature = "gamepad")]
+        if Instant::now() >= self.next_claim {
+            self.next_claim = Instant::now() + Duration::from_secs(2);
+            arkan_pad::claim_system_buttons();
+        }
         for n in self.input.take_nav() {
             self.menu_nav(n, el);
         }

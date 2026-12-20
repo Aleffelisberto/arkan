@@ -40,6 +40,35 @@ pub fn spawn(f: impl FnMut(Event) + Send + 'static) {
     let _ = f;
 }
 
+/// Pede ao macOS que os botões do controle fiquem com o Arkan. Controles que o sistema
+/// reconhece como de jogo (Pro Controller, modo Switch, DualSense, Xbox) têm gestos próprios: o
+/// Home abre a Central de Controle e o Captura tira print. Um app de jogo pode pedir que esses
+/// botões cheguem só a ele enquanto estiver na frente (`preferredSystemGestureState`).
+///
+/// Chamar de tempos em tempos na thread principal (vale para os controles conectados agora;
+/// um controle ligado depois precisa da próxima chamada). Barato: só percorre os botões.
+pub fn claim_system_buttons() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_game_controller::{GCController, GCSystemGestureState};
+        let list = GCController::controllers();
+        if std::env::var_os("ARKAN_PAD_DEBUG").is_some() {
+            eprintln!("[pad] GameController vê {} controle(s)", list.count());
+        }
+        for c in list.iter() {
+            let buttons = c.physicalInputProfile().buttons();
+            for b in buttons.allValues().iter() {
+                if b.preferredSystemGestureState() != GCSystemGestureState::Disabled {
+                    b.setPreferredSystemGestureState(GCSystemGestureState::Disabled);
+                    if std::env::var_os("ARKAN_PAD_DEBUG").is_some() {
+                        eprintln!("[pad] reservado: {}", b.localizedName().map(|n| n.to_string()).unwrap_or_default());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Botões no relatório 0x30: (byte, bit, botão pela posição, como o gilrs nomeia).
 /// No layout da Nintendo o B fica embaixo (South) e o A à direita (East).
 const BUTTONS: [(usize, u8, Button); 17] = [

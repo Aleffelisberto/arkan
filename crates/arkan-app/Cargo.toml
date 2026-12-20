@@ -17,3 +17,5 @@ ureq = "2"
 serde_json = "1"
 dirs = "5"
 muda = "0.22"
+arkan-pad = { path = "../arkan-pad" }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
