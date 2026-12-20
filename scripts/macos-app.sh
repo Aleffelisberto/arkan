@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # macOS: monta target/Arkan.app (janela própria, sem navegador).
 #
-#   Contents/MacOS/      arkan-app (a janela), arkan-hub e arkan-run
+#   Contents/MacOS/      arkan-app (a janela), arkan-hub, arkan-run e arkan-watch
 #   Contents/Resources/  ui/ (o hub compilado), o ICD do Vulkan e, com --cores, cores/
 #   Contents/Frameworks/ loader do Vulkan + MoltenVK (o PS2 roda pela GPU)
 #
@@ -32,7 +32,7 @@ brew list vulkan-loader >/dev/null 2>&1 || brew install vulkan-loader
 LIB="$(brew --prefix)/lib"
 
 (cd apps/hub && { [ -d node_modules ] || npm ci; } && npm run build)
-cargo build --release -p arkan-app -p arkan-hub -p arkan-run
+cargo build --release -p arkan-app -p arkan-hub -p arkan-run -p arkan-watch
 
 APP="$ROOT/target/Arkan.app"
 VERSION="${ARKAN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
@@ -40,7 +40,7 @@ ARCH="$(uname -m)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vulkan/icd.d" "$APP/Contents/Frameworks"
 
-for b in arkan-app arkan-hub arkan-run; do cp "target/release/$b" "$APP/Contents/MacOS/"; done
+for b in arkan-app arkan-hub arkan-run arkan-watch; do cp "target/release/$b" "$APP/Contents/MacOS/"; done
 cp -R apps/hub/dist "$APP/Contents/Resources/ui"
 
 cp -L "$LIB/libvulkan.1.dylib" "$APP/Contents/Frameworks/libvulkan.dylib"

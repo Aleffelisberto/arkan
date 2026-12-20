@@ -35,7 +35,7 @@ jobs:
         run: npm ci && npm run check && npm run build
 
       - name: Build
-        run: cargo build --release -p arkan-run -p arkan-hub
+        run: cargo build --release -p arkan-run -p arkan-hub -p arkan-watch
 
       # os scripts de core são de shell; no Windows basta compilar e passar nos testes
       - name: Roda o bsnes com a ROM de teste (sem janela)

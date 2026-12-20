@@ -160,6 +160,7 @@ página.
 | `crates/arkan-cheevos` | RetroAchievements |
 | `crates/arkan-pad` | Controles que o macOS lê errado |
 | `crates/arkan-app` | O app de janela própria |
+| `crates/arkan-watch` | Abre o Arkan pelo controle (⌂ três vezes) |
 
 ## Quer ajudar?
 

@@ -34,6 +34,7 @@ O Arkan tem duas metades que conversam por linha de comando:
 | `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos |
 | `crates/arkan-pad` | Leitura HID dos controles que o macOS lê errado (modo Switch) |
 | `crates/arkan-app` | O app de janela própria que embrulha o hub |
+| `crates/arkan-watch` | Ouve o controle com o Arkan fechado: ⌂ três vezes abre o Arkan |
 | `compat/jogos.toml` | Ajustes automáticos por jogo (ver [fluxo](#um-jogo-roda-com-bug)) |
 | `patches/` | Ajustes nos cores de PS2 e N64 aplicados pelos scripts de build |
 | `scripts/` | Montar o app, baixar e compilar cores, gerar a ROM de teste |

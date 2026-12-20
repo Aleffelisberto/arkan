@@ -13,6 +13,7 @@ mod covers;
 mod free;
 mod pad;
 mod sync;
+mod watch;
 
 use anyhow::{bail, Context, Result};
 use arkan_library::controls::Controls;
@@ -51,6 +52,8 @@ struct Config {
     setup_done: bool,
     /// Pasta sincronizada (Syncthing, Dropbox...) para levar os saves entre computadores.
     sync_dir: Option<PathBuf>,
+    /// ⌂ três vezes no controle abre o Arkan fechado (o `arkan-watch`, `watch.rs`).
+    pad_launch: bool,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -293,6 +296,8 @@ impl Hub {
             "error": self.last_error,
             "error_seq": self.error_seq,
             "added": {"seq": self.added.0, "titles": self.added.1},
+            // ⌂ três vezes abre o Arkan; "ready": esta instalação trouxe o arkan-watch
+            "pad_launch": {"on": self.config.pad_launch, "ready": watch::exe().is_some()},
             // arquivos que ficaram de fora: nome, pasta (já pronta para mostrar) e por quê
             "skipped": self.skipped.iter().map(|s| serde_json::json!({
                 "file": s.path.file_name().map(|n| n.to_string_lossy().into_owned()),
@@ -1093,6 +1098,34 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
                 Err(e) => err(e),
             }
         }
+        (Method::Post, "/api/pad-launch") => {
+            let on = body_json(&mut req)["on"].as_bool().unwrap_or(false);
+            let data = {
+                let mut h = lock(hub);
+                h.config.pad_launch = on;
+                h.save();
+                h.data.clone()
+            };
+            match watch::apply(on, &data, srv.port) {
+                Ok(()) => json(lock(hub).state_json(), 200),
+                Err(e) => {
+                    let mut h = lock(hub);
+                    h.config.pad_launch = false;
+                    h.save();
+                    err(e)
+                }
+            }
+        }
+        // volume do computador: null onde o sistema não deixa mudar (a página esconde)
+        (Method::Get, "/api/sysvol") => json(serde_json::json!({"pct": arkan_library::sysvol::get()}), 200),
+        (Method::Post, "/api/sysvol") => {
+            let b = body_json(&mut req);
+            match b["pct"].as_u64() {
+                Some(v) if v <= 100 && arkan_library::sysvol::set(v as u8) => json(serde_json::json!({"pct": arkan_library::sysvol::get()}), 200),
+                Some(v) if v <= 100 => err("não deu para mudar o volume do computador"),
+                _ => err("volume inválido"),
+            }
+        }
         (Method::Get, "/api/free") => {
             let (data, lib): (PathBuf, Vec<(PathBuf, String)>) = {
                 let h = lock(hub);
@@ -1518,6 +1551,12 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&data)?;
 
     let hub = Arc::new(Mutex::new(Hub::load(data.clone())));
+    // o caminho do arkan-watch muda quando o app é atualizado ou movido: registra de novo
+    if lock(&hub).config.pad_launch {
+        if let Err(e) = watch::apply(true, &data, port) {
+            eprintln!("{e}");
+        }
+    }
     pad::spawn();
     std::thread::Builder::new().name("cheevos-offline".into()).spawn({
         let hub = hub.clone();

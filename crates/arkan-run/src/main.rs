@@ -621,6 +621,10 @@ struct App {
     cursor_moved: Instant,
     /// Carregar o estado de "continuar" assim que o jogo puder.
     pending_resume: bool,
+    /// Volume do computador para o menu: lido numa thread ao abrir o menu (o `osascript`
+    /// leva ~0,2 s). `None` enquanto lê; `Some(None)` se o sistema não deixa mudar.
+    sys_vol: Option<Option<u8>>,
+    sys_vol_rx: Option<std::sync::mpsc::Receiver<Option<u8>>>,
 }
 
 const TOAST: Duration = Duration::from_millis(2500);
@@ -707,6 +711,8 @@ impl App {
             pad_nav: false,
             cursor_moved: Instant::now(),
             pending_resume: false,
+            sys_vol: None,
+            sys_vol_rx: None,
             toasts: Default::default(),
             battery: battery::watch(),
             battery_seen: None,
@@ -1067,6 +1073,19 @@ impl App {
                 note: None,
             },
         ]);
+        // o volume do computador, para mexer na música sem levantar; some onde não dá
+        if self.sys_vol != Some(None) {
+            items.push(Item {
+                action: Action::SysVolume,
+                label: "Volume do computador",
+                value: match self.sys_vol {
+                    Some(Some(v)) => volume_label(v),
+                    _ => "…".into(),
+                },
+                enabled: true,
+                note: None,
+            });
+        }
         if self.is_3d {
             items.push(Item {
                 action: Action::Sharp,
@@ -1177,6 +1196,14 @@ impl App {
         }
         self.menu.open = true;
         self.menu.sel = 0;
+        // o volume pode ter mudado fora do Arkan desde a última vez
+        if self.sys_vol != Some(None) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(arkan_library::sysvol::get());
+            });
+            self.sys_vol_rx = Some(rx);
+        }
         // pausado não vibra
         self.set_rumble((0, 0));
         self.input.clear();
@@ -1275,6 +1302,11 @@ impl App {
             Action::Volume => {
                 let v = self.video.game_volume;
                 self.set_volume(if v >= 100 { 0 } else { v / 10 * 10 + 10 });
+            }
+            Action::SysVolume => {
+                if let Some(Some(v)) = self.sys_vol {
+                    self.set_sys_volume(if v >= 100 { 0 } else { arkan_library::sysvol::step(v, true) });
+                }
             }
             Action::Rumble => {
                 self.video.rumble = !self.video.rumble;
@@ -1409,14 +1441,32 @@ impl App {
                 self.act(a, el);
             }
             Nav::Left | Nav::Right => {
-                if self.items()[self.menu.sel].action == Action::Volume {
-                    let v = self.video.game_volume as i32 + if n == Nav::Right { 10 } else { -10 };
-                    self.set_volume((v.clamp(0, 100) / 10 * 10) as u8);
+                match self.items()[self.menu.sel].action {
+                    Action::Volume => {
+                        let v = self.video.game_volume as i32 + if n == Nav::Right { 10 } else { -10 };
+                        self.set_volume((v.clamp(0, 100) / 10 * 10) as u8);
+                    }
+                    Action::SysVolume => {
+                        if let Some(Some(v)) = self.sys_vol {
+                            self.set_sys_volume(arkan_library::sysvol::step(v, n == Nav::Right));
+                        }
+                    }
+                    _ => {}
                 }
             }
             Nav::Back | Nav::Menu => self.close_menu(),
             _ => {}
         }
+    }
+
+    /// Muda o volume do computador (numa thread: o menu não trava enquanto o sistema aplica).
+    fn set_sys_volume(&mut self, v: u8) {
+        if self.sys_vol == Some(Some(v)) {
+            return;
+        }
+        self.sys_vol = Some(Some(v));
+        arkan_library::sysvol::set_async(v);
+        self.dirty = true;
     }
 
     /// Muda o volume do jogo na hora e guarda para os próximos.
@@ -1802,6 +1852,11 @@ impl ApplicationHandler for App {
             }
         }
         self.cheevo_events();
+        if let Some(v) = self.sys_vol_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.sys_vol_rx = None;
+            self.sys_vol = Some(v);
+            self.dirty = true;
+        }
         if now >= self.next_battery {
             self.next_battery = now + Duration::from_secs(5);
             self.check_battery();

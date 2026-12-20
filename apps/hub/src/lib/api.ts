@@ -121,6 +121,8 @@ export interface State {
   skipped: { file: string; dir: string; reason: string }[]
   /** arquivos que acabaram de ficar de fora; avisar quando seq muda */
   skipped_new: { seq: number; files: string[] }
+  /** ⌂ três vezes abre o Arkan fechado; ready: a instalação trouxe o arkan-watch */
+  pad_launch: { on: boolean; ready: boolean }
   ps1_bios: string | null
   ps2_bios: string | null
   /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */
@@ -272,6 +274,8 @@ export const api = {
   achievements: () => call<Achievements>('/api/achievements'),
   browse: (path: string) => call<Browse>(`/api/browse?path=${encodeURIComponent(path)}`),
   free: () => call<FreeList>('/api/free'),
+  sysVolume: () => call<{ pct: number | null }>('/api/sysvol'),
+  setSysVolume: (pct: number) => call<{ pct: number | null }>('/api/sysvol', { pct }),
   getFree: (id: string) => call<{ ok: boolean }>('/api/free', { id }),
   power: (action: 'sleep') => call<{ ok: boolean }>('/api/power', { action }),
   pickFolder: () => call<{ path: string | null }>('/api/pick', {}),
@@ -280,6 +284,7 @@ export const api = {
   removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),
   rescan: () => call<State>('/api/rescan', {}),
   setVideo: (v: Partial<Video>) => call<State>('/api/video', v),
+  setPadLaunch: (on: boolean) => call<State>('/api/pad-launch', { on }),
   setupDone: () => call<State>('/api/setup', {}),
   clearLibrary: () => call<State>('/api/library/clear', {}),
   raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
