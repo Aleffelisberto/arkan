@@ -31,6 +31,8 @@ pub enum Action {
     Widescreen,
     /// lista de conquistas do RetroAchievements deste jogo
     Cheevos,
+    /// liga/desliga o ajuste de compatibilidade da lista do Arkan (reabre o jogo no mesmo ponto)
+    Compat,
     Quit,
 }
 
@@ -39,6 +41,8 @@ pub struct Item {
     pub label: &'static str,
     pub value: String,
     pub enabled: bool,
+    /// explicação mostrada embaixo do menu quando o item está selecionado
+    pub note: Option<String>,
 }
 
 pub struct Menu {
@@ -91,7 +95,13 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
     y += 16.0 * s;
 
     // os itens ocupam o espaço que sobra; em janelas baixas ficam mais justos
-    let foot = 44.0 * s;
+    // explicação do item selecionado (ajuste automático), acima da dica do rodapé; o espaço
+    // fica reservado sempre que algum item tem uma, para a lista não pular ao navegar
+    let ns = 11.5 * s;
+    let nl = 15.5 * s;
+    let note_lines = 5;
+    let has_notes = items.iter().any(|it| it.note.is_some());
+    let foot = 44.0 * s + if has_notes { nl * note_lines as f32 + 8.0 * s } else { 0.0 };
     let gap = 12.0 * s;
     let ih = ((h - y - foot - gap) / items.len() as f32).min(46.0 * s).max(30.0 * s);
     let fs = (ih * 0.33).clamp(12.0 * s, 15.0 * s);
@@ -122,6 +132,14 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
             c.text(f, Weight::Regular, vs, ix + iw - 14.0 * s - vw, base, vc, &it.value);
         }
         y += ih;
+    }
+
+    if let Some(note) = items.get(sel).and_then(|it| it.note.as_deref()) {
+        let mut ny = h - 44.0 * s - nl * (note_lines as f32 - 1.0);
+        for line in f.wrap(Weight::Regular, ns, note, inner, note_lines) {
+            c.text(f, Weight::Regular, ns, x0 + pad, ny, [255, 255, 255, 170], &line);
+            ny += nl;
+        }
     }
 
     let hint = "↑↓ escolher   Enter confirmar   Esc voltar ao jogo";

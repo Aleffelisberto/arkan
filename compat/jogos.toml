@@ -1,0 +1,48 @@
+# Ajustes de compatibilidade que o Arkan liga sozinho em certos jogos.
+#
+# Cada [[jogo]] vale para os códigos de disco em `serials` (o id do jogo no hub, ex.: SLUS-20743)
+# ou, quando o código não é conhecido, para arquivos cujo nome comece com um dos `names` (sem
+# diferença de maiúsculas). O jogador vê o ajuste no menu do jogo e na tela do jogo no hub,
+# com o motivo, e pode desligá-lo para testar sem ele.
+#
+# Campos:
+#   title       nome do jogo, só para quem lê este arquivo
+#   console     PS1, PS2, N64, SNES ou GBA
+#   serials     códigos de disco (PS1/PS2)
+#   names       começos de nome de arquivo
+#   fix         o que muda, curto (aparece como valor no menu: "imagem por software")
+#   reason      por que, numa frase que o jogador entenda
+#   issue       link do bug no emulador, se houver
+#   resolution  resolução interna fixa neste jogo (o ajuste de resolução fica travado)
+#   [jogo.options]  opções do core (as mesmas de `arkan-run --options`)
+#
+# Para propor um ajuste: teste com o renderizador e as opções que resolvem, meça o fps e
+# abra uma PR com a entrada aqui e o que foi medido.
+
+[[jogo]]
+title = "God of War e God of War II"
+console = "PS2"
+serials = [
+  "SCUS-97399", "SCES-51533", "SCES-53133", "SCAJ-30010", "SCKA-30002", "SCKA-30003",
+  "SLPM-66167", "SLPM-67010", "SLPM-67011", "SLPM-67012",
+  "SCUS-97481", "SCES-54206", "SCAJ-20190", "SCAJ-30011", "SCKA-30006", "SCKA-30007",
+  "SLPM-67013", "SLPM-67017",
+]
+names = ["god of war"]
+fix = "auto flush desligado"
+reason = "Com ele ligado, as orbs vermelhas param a GPU centenas de vezes por quadro no Mac e o jogo cai para uns 40 fps; desligado, a imagem sai igual."
+[jogo.options]
+pcsx2_autoflush_runs = "disabled"
+
+[[jogo]]
+title = "Prince of Persia: The Sands of Time"
+console = "PS2"
+serials = ["SLUS-20743", "SLES-51918", "SCPS-15066", "SLKA-25120"]
+names = ["prince of persia - the sands of time", "prince of persia - sands of time"]
+fix = "imagem por software"
+reason = "Pela GPU, na hora de jogar a tela fica com blocos embaralhados e o resto rosa. Por software a imagem sai certa, mas só roda liso na resolução original."
+issue = "https://github.com/PCSX2/pcsx2/issues/9815"
+resolution = 1
+[jogo.options]
+pcsx2_renderer = "Software (SW)"
+pcsx2_sw_renderer_threads = "6"

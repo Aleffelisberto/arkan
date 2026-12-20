@@ -24,8 +24,23 @@ export interface Game {
   /** ajustes só deste jogo; null segue o geral */
   /** `resolution`: múltiplo da nativa (passos em State.resolution_steps); widescreen só no PS2 */
   settings: { resolution: number | null; widescreen: boolean | null }
+  /** ajuste de compatibilidade que o Arkan liga sozinho neste jogo (lista compat/jogos.toml) */
+  compat: Compat | null
   /** conquistas do RetroAchievements já vistas neste jogo (null se nunca carregou) */
   cheevos: { unlocked: number; total: number } | null
+}
+
+export interface Compat {
+  /** o que muda, curto: "imagem por software" */
+  fix: string
+  /** por que, para o jogador */
+  reason: string
+  /** link do bug no emulador */
+  issue: string | null
+  /** resolução fixa enquanto o ajuste está ligado */
+  resolution: number | null
+  /** false: o jogador desligou neste jogo */
+  on: boolean
 }
 
 export interface Achievement {
@@ -239,7 +254,7 @@ export const api = {
   launch: (id: string, resume = false) => call<State>('/api/launch', { id, resume }),
   previousResume: (id: string) => call<State>('/api/resume/previous', { id }),
   stop: () => call<State>('/api/stop', {}),
-  setGame: (id: string, s: { resolution?: number | null; widescreen?: boolean | null }) => call<State>('/api/game', { id, ...s }),
+  setGame: (id: string, s: { resolution?: number | null; widescreen?: boolean | null; compat?: boolean }) => call<State>('/api/game', { id, ...s }),
   setControls: (c: Controls | { reset: true }) => call<State>('/api/controls', c),
   setSync: (path: string | null) => call<State>('/api/sync', { path }),
   syncNow: () => call<State>('/api/sync/now', {}),

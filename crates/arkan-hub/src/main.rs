@@ -213,6 +213,14 @@ impl Hub {
                         .map(|d| d.as_secs()),
                     // ajustes só deste jogo; null segue o geral
                     "settings": {"resolution": gs.resolution, "widescreen": gs.widescreen},
+                    // ajuste de compatibilidade da lista do Arkan (o id do PS2 é o código do disco)
+                    "compat": arkan_library::compat::find(g.console, Some(&g.id), &g.name).map(|f| serde_json::json!({
+                        "fix": f.fix,
+                        "reason": f.reason,
+                        "issue": f.issue,
+                        "resolution": f.resolution,
+                        "on": gs.compat != Some(false),
+                    })),
                     "cheevos": arkan_cheevos::GameProgress::load(&self.data, &stem)
                         .map(|p| serde_json::json!({"unlocked": p.unlocked(), "total": p.achievements.len()})),
                 })
@@ -980,7 +988,7 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             }
         }
         (Method::Post, "/api/game") => {
-            // {"id", "resolution": n|null, "widescreen": bool|null}: só os campos enviados mudam
+            // {"id", "resolution": n|null, "widescreen": bool|null, "compat": bool}: só os campos enviados mudam
             let b = body_json(&mut req);
             let h = lock(hub);
             match h.games.iter().find(|g| Some(g.id.as_str()) == b["id"].as_str()) {
@@ -994,6 +1002,10 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
                     }
                     if let Some(v) = b.get("widescreen") {
                         gs.widescreen = v.as_bool();
+                    }
+                    // ajuste automático: ligado é o normal (nada no arquivo)
+                    if let Some(v) = b.get("compat").and_then(|v| v.as_bool()) {
+                        gs.compat = (!v).then_some(false);
                     }
                     match gs.save(&h.data, &stem) {
                         Ok(()) => json(h.state_json(), 200),

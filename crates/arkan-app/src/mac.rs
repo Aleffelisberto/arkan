@@ -292,12 +292,14 @@ pub fn main() {
                 save_geometry(&data, &window, &mut geom)
             }
             // o jogo abriu por cima e ficou com o foco: a janela do app sai da frente
-            Event::WindowEvent { event: WindowEvent::Focused(false), .. } if playing => window.set_visible(false),
+            // Em tela cheia a janela fica: escondê-la desmontaria o espaço (Space) da tela cheia,
+            // onde o jogo abriu por cima, e o macOS deslizaria para a mesa.
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } if playing && window.fullscreen().is_none() => window.set_visible(false),
             Event::UserEvent(UserEvent::Playing(pid)) => {
                 let p = pid.is_some();
                 playing = p;
                 game_pid = pid.filter(|&n| n > 0);
-                if p && !window.is_focused() {
+                if p && !window.is_focused() && window.fullscreen().is_none() {
                     // o jogo já pegou o foco antes do aviso chegar
                     window.set_visible(false);
                 } else if !p {
@@ -316,9 +318,10 @@ pub fn main() {
                     next_claim = Instant::now() + Duration::from_secs(2);
                     arkan_pad::claim_system_buttons();
                 }
-                // jogando, a janela do app está escondida: quem volta para o Arkan quer o jogo
+                // jogando, a janela do app está escondida (ou, em tela cheia, atrás do jogo):
+                // quem volta para o Arkan quer o jogo
                 if let Some(pid) = game_pid {
-                    if !window.is_visible() && app_active() {
+                    if (!window.is_visible() || window.fullscreen().is_some()) && app_active() {
                         activate(pid);
                     }
                 }

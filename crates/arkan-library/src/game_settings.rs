@@ -1,9 +1,10 @@
 //! Ajustes de um jogo só, gravados em `<dados>/games/<jogo>.json` (o nome é o mesmo dos
 //! saves). Valem por cima dos ajustes gerais: o que não está aqui segue o geral.
 //!
-//! A compatibilidade de cada jogo de PS2 (correções de renderização, de CPU) já vem da base
-//! do próprio core (GameIndex do PCSX2) e não precisa estar aqui. Aqui fica o que é escolha
-//! do jogador: resolução, widescreen e opções extras do core.
+//! A compatibilidade de cada jogo de PS2 (correções de renderização, de CPU) vem da base do
+//! próprio core (GameIndex do PCSX2) e, onde ela não basta, da lista do Arkan
+//! ([`crate::compat`]). Aqui fica o que é escolha do jogador: resolução, widescreen, ligar ou
+//! não o ajuste da lista e opções extras do core.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,6 +22,10 @@ pub struct GameSettings {
     /// Patch de widescreen (16:9), se a base do core tiver um para o jogo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widescreen: Option<bool>,
+    /// Ajuste de compatibilidade da lista do Arkan ([`crate::compat`]): `Some(false)` o
+    /// desliga neste jogo; `None` segue a lista.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compat: Option<bool>,
     /// Opções do core só para este jogo (chave → valor, como em `arkan-run --options`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, String>,
@@ -52,21 +57,6 @@ impl GameSettings {
             };
         }
         crate::write_atomic(&p, &serde_json::to_vec_pretty(self).expect("serializa"))
-    }
-}
-
-/// Opções do core que o Arkan liga sozinho em certos jogos (o jogador ainda pode trocá-las
-/// em `options`, que vale por cima). `stem` é o nome do jogo, como em [`GameSettings::path`].
-///
-/// - God of War: `pcsx2_autoflush_runs` desligada. Com ela ligada, as orbs vermelhas param a
-///   GPU centenas de vezes por quadro no MoltenVK (macOS) e caem para ~40 fps; desligada, o
-///   quadro sai idêntico pixel a pixel nas cenas medidas. A opção só existe no core compilado
-///   por `scripts/build-ps2-core.sh`; o do buildbot a ignora.
-pub fn builtin_options(stem: &str) -> &'static [(&'static str, &'static str)] {
-    if stem.to_lowercase().starts_with("god of war") {
-        &[("pcsx2_autoflush_runs", "disabled")]
-    } else {
-        &[]
     }
 }
 
@@ -137,11 +127,5 @@ mod tests {
         assert_eq!(next_resolution(Ps2, 8), 1);
         assert_eq!(next_resolution(Ps1, 3), 4);
         assert_eq!(next_resolution(Ps1, 5), 1);
-    }
-
-    #[test]
-    fn builtin_only_for_listed_games() {
-        assert_eq!(builtin_options("God of War II (USA)"), &[("pcsx2_autoflush_runs", "disabled")]);
-        assert!(builtin_options("Shadow of the Colossus (USA)").is_empty());
     }
 }

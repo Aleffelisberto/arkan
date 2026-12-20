@@ -68,7 +68,7 @@ fi
 # são feitas para o macOS da máquina que compilou; por isso o fluxo de release compila numa
 # versão antiga do macOS, para o app abrir em mais máquinas.
 MINOS="$(for f in "$APP"/Contents/MacOS/* "$APP"/Contents/Frameworks/*.dylib "$APP"/Contents/Resources/cores/*.dylib; do
-  [ -f "$f" ] && otool -l "$f" | awk '/minos/{print $2; exit}'
+  [ -f "$f" ] && otool -l "$f" | awk '/minos/{print $2; exit}' || true
 done | sort -V | tail -1)"
 MINOS="${MINOS:-11.0}"
 

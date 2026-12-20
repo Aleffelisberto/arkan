@@ -331,3 +331,14 @@ Registro das decisões tomadas antes do código, para consulta.
   jogador troca cada item antes de aplicar. Aparece uma vez (`setup_done` no config.json),
   e não para quem já tem `video.json` de uma versão anterior; reabre pelos ajustes de vídeo.
   O widescreen ganhou um valor geral, que vale até o jogo ter o seu.
+- **Tela cheia sem trocar de Space:** a janela do jogo nasce escondida, entra no Space ativo
+  (`MoveToActiveSpace | FullScreenAuxiliary`) e só então aparece; com o hub em tela cheia
+  nativa ele não se esconde enquanto o jogo roda (esconder fechava o Space dele).
+- **Lista de compatibilidade (`compat/jogos.toml`):** os ajustes que o Arkan liga sozinho em
+  certos jogos saem do código para uma lista legível, embutida no binário, com o motivo e o
+  link do bug. O jogo é achado pelo código do disco (o id do PS2 no hub) ou pelo começo do
+  nome do arquivo. O jogador vê o ajuste no menu do jogo (com o motivo embaixo) e no hub (o
+  motivo aparece no rodapé com a linha selecionada), e pode desligá-lo por jogo
+  (`compat: false` no `games/<jogo>.json`). Um ajuste pode travar a resolução, que aparece
+  como "fixa neste jogo". Primeiro caso: Prince of Persia: Sands of Time por software em 1×
+  (o renderizador por GPU embaralha a tela na hora de jogar, PCSX2 #9815).

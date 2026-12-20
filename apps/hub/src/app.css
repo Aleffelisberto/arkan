@@ -199,6 +199,9 @@ svg{display:block}
 /* ajustes por jogo no cartão de progresso */
 .chk.set{border-radius:6px;padding:2px 6px;margin:-2px -6px;width:calc(100% + 12px)}
 .chk.set:focus{box-shadow:0 0 0 2px #fff;outline:none}
+.compat-note{position:absolute;left:40px;right:330px;bottom:12px;font-size:12px;line-height:1.5;color:#cfcfd6;z-index:8}
+.compat-note b{font-weight:600;color:#fff}
+.compat-note .bug{color:var(--dim);margin-left:6px}
 
 /* conquistas */
 .tag.gold{background:#f2c14e;color:#1a1300}
