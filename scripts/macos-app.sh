@@ -3,7 +3,7 @@
 #
 #   Contents/MacOS/      arkan-app (a janela), arkan-hub, arkan-run e arkan-watch
 #   Contents/Resources/  ui/ (o hub compilado), o ICD do Vulkan e, com --cores, cores/
-#   Contents/Frameworks/ loader do Vulkan + MoltenVK (o PS2 roda pela GPU)
+#   Contents/Frameworks/ loader do Vulkan + MoltenVK (PS2 e PSP rodam pela GPU)
 #
 # Uso: scripts/macos-app.sh [--cores] [--dmg] [--install]
 #   --cores    compila os cores de PS2 e N64 com os ajustes do Arkan e os põe dentro do app

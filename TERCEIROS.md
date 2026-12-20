@@ -29,6 +29,7 @@ primeiro jogo do console é aberto.
 | bsnes (SNES) | GPL-3.0 | [libretro/bsnes](https://github.com/libretro/bsnes) |
 | SwanStation (PS1) | GPL-3.0 | [libretro/swanstation](https://github.com/libretro/swanstation) |
 | mGBA (GBA) | MPL-2.0 | [libretro/mgba](https://github.com/libretro/mgba) |
+| PPSSPP (PSP) | GPL-2.0-or-later | [libretro/ppsspp](https://github.com/libretro/ppsspp) (core e os arquivos de `assets/system/PPSSPP.zip`) |
 
 As capas vêm do [libretro-thumbnails](https://github.com/libretro-thumbnails) e os jogos livres do
 Descobrir, das páginas dos próprios autores (licença de cada um em `catalog/jogos-livres.toml`).

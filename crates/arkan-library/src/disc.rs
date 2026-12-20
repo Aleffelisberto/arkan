@@ -1,11 +1,14 @@
-//! Olha dentro de discos de PlayStation para saber se são de PS1 ou PS2.
+//! Olha dentro de discos de PlayStation para saber se são de PS1, PS2 ou PSP.
 //!
-//! Os dois usam os mesmos formatos (.cue/.bin, .chd e, no PS2, .iso). O `SYSTEM.CNF`
-//! na raiz do disco resolve: `BOOT2 = cdrom0:\SLUS_209.46;1` é PS2 e
+//! Os três dividem formatos (.cue/.bin, .chd, .iso, .cso, .pbp). O `SYSTEM.CNF`
+//! na raiz do disco resolve PS1 e PS2: `BOOT2 = cdrom0:\SLUS_209.46;1` é PS2 e
 //! `BOOT = cdrom:\SCUS_944.26;1` é PS1. O código do jogo (SLUS-20946) vira o id.
+//! O UMD do PSP tem `PSP_GAME/PARAM.SFO` (código e nome do jogo) e `UMD_DATA.BIN`.
 //!
-//! No .chd os dados vêm comprimidos; ali só os metadados dizem se é DVD (sempre PS2)
-//! ou CD (quase sempre PS1).
+//! No .chd os dados vêm comprimidos; ali só os metadados dizem se é DVD (PS2 ou PSP)
+//! ou CD (quase sempre PS1). O .cso (CISO) é comprimido por blocos, e dá para ler só os
+//! do começo. O .pbp (EBOOT) traz o PARAM.SFO no cabeçalho: categoria "ME" é jogo de PS1
+//! vendido para o PSP; o resto é do próprio PSP.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -16,6 +19,17 @@ pub struct Disc {
     pub ps2: bool,
     /// Código do jogo, ex.: "SLUS-20946".
     pub serial: Option<String>,
+}
+
+/// Jogo de PSP: o que o PARAM.SFO diz.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Psp {
+    /// Código do jogo, ex.: "ULUS-10041".
+    pub serial: Option<String>,
+    /// Nome do jogo (TITLE), ex.: "Lumines".
+    pub title: Option<String>,
+    /// Homebrew (categoria "MG"): o código costuma ser o mesmo em todos (o padrão do SDK).
+    pub homebrew: bool,
 }
 
 /// Imagem com setores de `sector` bytes, com os 2048 bytes de dados a partir de `offset`.
@@ -39,15 +53,18 @@ impl<R: Read + Seek> Image<R> {
         self.read(16).is_some_and(|s| &s[..6] == b"\x01CD001")
     }
 
-    /// Conteúdo de um arquivo na raiz do disco (até 4 KB, o bastante para o SYSTEM.CNF).
-    /// O disco vem do usuário: qualquer campo pode estar corrompido, nada aqui pode dar panic.
-    fn root_file(&mut self, want: &str) -> Option<Vec<u8>> {
+    /// Extensão (setor inicial e tamanho) da raiz, pelo descritor de volume primário.
+    fn root(&mut self) -> Option<Entry> {
         let pvd = self.read(16)?;
         let root = &pvd[156..190];
-        let lba = u32::from_le_bytes(root[2..6].try_into().ok()?);
-        let len = u32::from_le_bytes(root[10..14].try_into().ok()?);
-        for n in 0..len.div_ceil(2048).min(16) {
-            let sec = self.read(lba.checked_add(n)?)?;
+        Some(Entry { lba: u32::from_le_bytes(root[2..6].try_into().ok()?), len: u32::from_le_bytes(root[10..14].try_into().ok()?), dir: true })
+    }
+
+    /// Procura `want` (sem diferença de maiúsculas) dentro do diretório `dir`.
+    /// O disco vem do usuário: qualquer campo pode estar corrompido, nada aqui pode dar panic.
+    fn find(&mut self, dir: &Entry, want: &str) -> Option<Entry> {
+        for n in 0..dir.len.div_ceil(2048).min(16) {
+            let sec = self.read(dir.lba.checked_add(n)?)?;
             let mut i = 0;
             while i < 2048 {
                 let rec_len = sec[i] as usize;
@@ -63,14 +80,11 @@ impl<R: Read + Seek> Image<R> {
                 if 33 + name_len <= rec.len() {
                     let name = String::from_utf8_lossy(&rec[33..33 + name_len]).to_uppercase();
                     if name.split(';').next() == Some(want) {
-                        let flba = u32::from_le_bytes(rec[2..6].try_into().ok()?);
-                        let flen = (u32::from_le_bytes(rec[10..14].try_into().ok()?) as usize).min(4096);
-                        let mut out = Vec::with_capacity(flen);
-                        for k in 0..flen.div_ceil(2048) as u32 {
-                            out.extend_from_slice(&self.read(flba.checked_add(k)?)?);
-                        }
-                        out.truncate(flen);
-                        return Some(out);
+                        return Some(Entry {
+                            lba: u32::from_le_bytes(rec[2..6].try_into().ok()?),
+                            len: u32::from_le_bytes(rec[10..14].try_into().ok()?),
+                            dir: rec[25] & 2 != 0,
+                        });
                     }
                 }
                 i += rec_len;
@@ -78,10 +92,62 @@ impl<R: Read + Seek> Image<R> {
         }
         None
     }
+
+    /// Começo de um arquivo, até `cap` bytes.
+    fn contents(&mut self, e: &Entry, cap: usize) -> Option<Vec<u8>> {
+        let flen = (e.len as usize).min(cap);
+        let mut out = Vec::with_capacity(flen);
+        for k in 0..flen.div_ceil(2048) as u32 {
+            out.extend_from_slice(&self.read(e.lba.checked_add(k)?)?);
+        }
+        out.truncate(flen);
+        Some(out)
+    }
+
+    /// Conteúdo de um arquivo na raiz do disco (até 4 KB, o bastante para o SYSTEM.CNF).
+    fn root_file(&mut self, want: &str) -> Option<Vec<u8>> {
+        let root = self.root()?;
+        let e = self.find(&root, want)?;
+        self.contents(&e, 4096)
+    }
+
+    /// UMD de PSP: o PVD diz "PSP GAME" como sistema, ou a raiz tem `PSP_GAME` ou
+    /// `UMD_DATA.BIN`. O PARAM.SFO dá o código e o nome; sem ele, o código vem do
+    /// `UMD_DATA.BIN` ("ULUS-10041|...").
+    fn psp(&mut self) -> Option<Psp> {
+        let system = self.read(16).map(|p| p[8..40].to_vec()).unwrap_or_default();
+        let marked = system.starts_with(b"PSP GAME");
+        let root = self.root()?;
+        let game = self.find(&root, "PSP_GAME").filter(|e| e.dir);
+        let umd = self.find(&root, "UMD_DATA.BIN").filter(|e| !e.dir);
+        if !marked && game.is_none() && umd.is_none() {
+            return None;
+        }
+        let mut out = game
+            .and_then(|g| self.find(&g, "PARAM.SFO"))
+            .and_then(|e| self.contents(&e, 64 * 1024))
+            .and_then(|b| parse_sfo(&b))
+            .map(|s| s.psp())
+            .unwrap_or_default();
+        if out.serial.is_none() {
+            let id = umd.and_then(|e| self.contents(&e, 64)).unwrap_or_default();
+            let id = String::from_utf8_lossy(&id);
+            out.serial = id.split('|').next().and_then(|s| psp_serial(&s.replace('-', "")));
+        }
+        Some(out)
+    }
+}
+
+/// Uma entrada de diretório ISO 9660: onde começa, tamanho e se é pasta.
+struct Entry {
+    lba: u32,
+    len: u32,
+    dir: bool,
 }
 
 /// Lê o SYSTEM.CNF de uma imagem, tentando os formatos de setor comuns
 /// (2048 puro, 2352 em Mode 2 e em Mode 1).
+#[cfg(test)]
 pub fn from_image<R: Read + Seek>(r: R) -> Option<Disc> {
     match kind(r) {
         Kind::Ps(d) => Some(d),
@@ -94,6 +160,8 @@ pub fn from_image<R: Read + Seek>(r: R) -> Option<Disc> {
 pub enum Kind {
     /// jogo de PlayStation (PS1 ou PS2)
     Ps(Disc),
+    /// jogo de PSP (UMD ou EBOOT)
+    Psp(Psp),
     /// jogo de um console que o Arkan não tem (nome para mostrar)
     Other(&'static str),
     /// disco que dá para ler, mas não é jogo (instalador, filmes, arquivos)
@@ -102,22 +170,34 @@ pub enum Kind {
     Unknown,
 }
 
-/// Olha o disco: cabeçalho de GameCube/Wii, ISO 9660 nos três formatos de setor comuns
-/// (2048 puro, 2352 em Mode 2 e em Mode 1) e, dentro dele, o que tem na raiz.
-pub fn kind<R: Read + Seek>(r: R) -> Kind {
-    let mut r = Some(r);
+/// Olha o disco: cabeçalho de GameCube/Wii, de EBOOT.PBP e de .cso, ISO 9660 nos três
+/// formatos de setor comuns (2048 puro, 2352 em Mode 2 e em Mode 1) e, dentro dele, o que
+/// tem na raiz.
+pub fn kind<R: Read + Seek>(mut r: R) -> Kind {
+    let mut h = [0u8; 0x20];
     // GameCube e Wii não usam ISO 9660: o número mágico fica no cabeçalho
-    if let Some(f) = r.as_mut() {
-        let mut h = [0u8; 0x20];
-        if f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut h).is_ok() {
-            if h[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
-                return Kind::Other("GameCube");
-            }
-            if h[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
-                return Kind::Other("Wii");
-            }
+    if r.seek(SeekFrom::Start(0)).is_ok() && r.read_exact(&mut h).is_ok() {
+        if h[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+            return Kind::Other("GameCube");
+        }
+        if h[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
+            return Kind::Other("Wii");
         }
     }
+    // EBOOT.PBP: o PARAM.SFO vem logo no cabeçalho
+    if h[..4] == *b"\0PBP" {
+        return pbp_kind(r);
+    }
+    // .cso (CISO): disco comprimido em blocos; olha o disco de dentro
+    if h[..4] == *b"CISO" {
+        return Ciso::new(r).map(image_kind).unwrap_or(Kind::Unknown);
+    }
+    image_kind(r)
+}
+
+/// O sistema de arquivos do disco (ISO 9660) e o que tem nele.
+fn image_kind<R: Read + Seek>(r: R) -> Kind {
+    let mut r = Some(r);
     for (sector, offset) in [(2048, 0), (2352, 24), (2352, 16)] {
         let Some(f) = r.take() else { return Kind::Unknown };
         let mut img = Image { r: f, sector, offset };
@@ -129,8 +209,8 @@ pub fn kind<R: Read + Seek>(r: R) -> Kind {
             if img.root_file("PSX.EXE").is_some() {
                 return Kind::Ps(Disc { ps2: false, serial: None });
             }
-            if img.root_file("UMD_DATA.BIN").is_some() || img.root_file("PSP_GAME").is_some() {
-                return Kind::Other("PSP");
+            if let Some(p) = img.psp() {
+                return Kind::Psp(p);
             }
             return Kind::NotGame;
         }
@@ -152,6 +232,7 @@ fn open_regular(path: &Path) -> Option<File> {
     File::open(path).ok()
 }
 
+#[cfg(test)]
 pub fn read_iso(path: &Path) -> Option<Disc> {
     from_image(open_regular(path)?)
 }
@@ -317,6 +398,199 @@ fn parse_system_cnf(cnf: &str) -> Disc {
     out
 }
 
+/// O que interessa de um PARAM.SFO (a ficha do jogo de PSP).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Sfo {
+    category: Option<String>,
+    disc_id: Option<String>,
+    title: Option<String>,
+}
+
+impl Sfo {
+    fn psp(self) -> Psp {
+        let homebrew = self.category.as_deref() == Some("MG");
+        Psp { serial: self.disc_id.as_deref().and_then(psp_serial), title: self.title, homebrew }
+    }
+}
+
+/// PARAM.SFO: "\0PSF", versão, início da tabela de chaves e da de dados, e as entradas
+/// (16 bytes cada) logo depois. Só os textos que o Arkan usa; o resto é ignorado.
+fn parse_sfo(b: &[u8]) -> Option<Sfo> {
+    let u16_at = |i: usize| b.get(i..i + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    let u32_at = |i: usize| b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    if b.get(..4) != Some(b"\0PSF") {
+        return None;
+    }
+    let (keys, data, n) = (u32_at(8)?, u32_at(12)?, u32_at(16)?);
+    let mut out = Sfo::default();
+    for k in 0..n.min(64) {
+        let e = 20 + k * 16;
+        let (key_off, fmt, len, off) = (u16_at(e)?, u16_at(e + 2)?, u32_at(e + 4)?, u32_at(e + 12)?);
+        // 0x0204: texto terminado em zero; 0x0004: texto sem o zero
+        if fmt != 0x0204 && fmt != 0x0004 {
+            continue;
+        }
+        let key_at = keys.checked_add(key_off)?;
+        let key = b.get(key_at..)?.split(|c| *c == 0).next()?;
+        let start = data.checked_add(off)?;
+        let Some(raw) = b.get(start..start.saturating_add(len.min(512))) else { continue };
+        let text = String::from_utf8_lossy(raw.split(|c| *c == 0).next().unwrap_or_default()).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        match key {
+            b"CATEGORY" => out.category = Some(text),
+            b"DISC_ID" => out.disc_id = Some(text),
+            b"TITLE" => out.title = Some(text),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// "ULUS10041" → "ULUS-10041" (como o Redump escreve). Outros formatos ficam de fora.
+fn psp_serial(id: &str) -> Option<String> {
+    let b = id.trim().as_bytes();
+    (b.len() == 9 && b[..4].iter().all(u8::is_ascii_alphabetic) && b[4..].iter().all(u8::is_ascii_digit))
+        .then(|| format!("{}-{}", String::from_utf8_lossy(&b[..4]).to_uppercase(), String::from_utf8_lossy(&b[4..])))
+}
+
+/// EBOOT.PBP: cabeçalho "\0PBP", versão e oito posições; o PARAM.SFO vai da primeira à
+/// segunda. Categoria "ME" é jogo de PS1 (os clássicos vendidos para o PSP); o resto, PSP.
+pub fn pbp_kind<R: Read + Seek>(mut r: R) -> Kind {
+    let mut h = [0u8; 40];
+    if r.seek(SeekFrom::Start(0)).is_err() || r.read_exact(&mut h).is_err() || h[..4] != *b"\0PBP" {
+        return Kind::Unknown;
+    }
+    let at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]) as u64;
+    let (start, end) = (at(8), at(12));
+    let mut sfo = Vec::new();
+    if end <= start || r.seek(SeekFrom::Start(start)).is_err() || (&mut r).take((end - start).min(64 * 1024)).read_to_end(&mut sfo).is_err() {
+        return Kind::Unknown;
+    }
+    match parse_sfo(&sfo) {
+        Some(s) if s.category.as_deref() == Some("ME") => Kind::Ps(Disc { ps2: false, serial: s.disc_id.as_deref().and_then(psp_serial) }),
+        Some(s) => Kind::Psp(s.psp()),
+        None => Kind::Unknown,
+    }
+}
+
+/// `kind` de um .pbp no disco.
+pub fn pbp_kind_of(path: &Path) -> Kind {
+    open_regular(path).map(pbp_kind).unwrap_or(Kind::Unknown)
+}
+
+/// Leitor de .cso (CISO v0/v1): o disco em blocos, cada um comprimido com deflate (sem
+/// cabeçalho zlib) ou guardado como está (bit mais alto do índice). Lê só os blocos que
+/// alguém pede, e guarda o último: o sistema de arquivos do UMD fica nos primeiros.
+pub struct Ciso<R> {
+    r: R,
+    total: u64,
+    block: u64,
+    align: u32,
+    index: Vec<u32>,
+    pos: u64,
+    cached: Option<(u64, Vec<u8>)>,
+}
+
+impl<R: Read + Seek> Ciso<R> {
+    pub fn new(mut r: R) -> Option<Self> {
+        let mut h = [0u8; 24];
+        r.seek(SeekFrom::Start(0)).ok()?;
+        r.read_exact(&mut h).ok()?;
+        if h[..4] != *b"CISO" || h[20] > 1 {
+            return None; // o v2 mistura LZ4; ninguém usa no PSP
+        }
+        let total = u64::from_le_bytes(h[8..16].try_into().ok()?);
+        let block = u32::from_le_bytes(h[16..20].try_into().ok()?) as u64;
+        let align = h[21] as u32;
+        if !(2048..=1 << 20).contains(&block) || total == 0 || align > 16 {
+            return None;
+        }
+        // só o índice dos primeiros 64 MB de disco: identificar não precisa de mais
+        let blocks = total.div_ceil(block).min((64 << 20) / block) as usize + 1;
+        r.seek(SeekFrom::Start(24)).ok()?;
+        let mut raw = Vec::new();
+        (&mut r).take(blocks as u64 * 4).read_to_end(&mut raw).ok()?;
+        let index: Vec<u32> = raw.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+        (index.len() >= 2).then_some(Self { r, total, block, align, index, pos: 0, cached: None })
+    }
+
+    fn load(&mut self, n: u64) -> io::Result<&[u8]> {
+        if self.cached.as_ref().is_none_or(|(c, _)| *c != n) {
+            let i = n as usize;
+            let (a, b) = match (self.index.get(i), self.index.get(i + 1)) {
+                (Some(a), Some(b)) => (*a, *b),
+                _ => return Err(io::ErrorKind::UnexpectedEof.into()),
+            };
+            let start = ((a & 0x7FFF_FFFF) as u64) << self.align;
+            let end = ((b & 0x7FFF_FFFF) as u64) << self.align;
+            let len = end.checked_sub(start).ok_or(io::ErrorKind::InvalidData)?.min(self.block * 2);
+            self.r.seek(SeekFrom::Start(start))?;
+            let mut raw = Vec::with_capacity(len as usize);
+            (&mut self.r).take(len).read_to_end(&mut raw)?;
+            let data = if a & 0x8000_0000 != 0 {
+                raw.truncate(self.block as usize);
+                raw
+            } else {
+                let mut out = Vec::with_capacity(self.block as usize);
+                flate2::read::DeflateDecoder::new(&raw[..]).take(self.block).read_to_end(&mut out)?;
+                out
+            };
+            self.cached = Some((n, data));
+        }
+        Ok(self.cached.as_ref().map(|(_, d)| d.as_slice()).unwrap_or_default())
+    }
+}
+
+impl<R: Read + Seek> Read for Ciso<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.total || out.is_empty() {
+            return Ok(0);
+        }
+        let (n, off) = (self.pos / self.block, (self.pos % self.block) as usize);
+        let data = self.load(n)?;
+        let got = data.len().saturating_sub(off).min(out.len());
+        if got == 0 {
+            return Ok(0);
+        }
+        out[..got].copy_from_slice(&data[off..off + got]);
+        self.pos += got as u64;
+        Ok(got)
+    }
+}
+
+impl<R: Read + Seek> Seek for Ciso<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or(io::ErrorKind::InvalidInput)?,
+            SeekFrom::End(d) => self.total.checked_add_signed(d).ok_or(io::ErrorKind::InvalidInput)?,
+        };
+        Ok(self.pos)
+    }
+}
+
+/// .chd: CD fica com o PS1; DVD é PS2 ou PSP, e sem descomprimir não dá para saber. O PSP
+/// fica para os DVDs numa pasta que diz "PSP" (ex.: `roms/psp`, "Sony - PlayStation
+/// Portable"), que é como quem tem as duas coleções costuma separar; o resto, PS2.
+pub fn chd_kind<R: Read + Seek>(r: R, path: &Path) -> Kind {
+    match chd_from(r) {
+        Some(d) if d.ps2 && psp_folder(path) => Kind::Psp(Psp::default()),
+        Some(d) => Kind::Ps(d),
+        None => Kind::Unknown,
+    }
+}
+
+/// Uma das três pastas acima do arquivo tem "PSP" ou "PlayStation Portable" no nome.
+pub fn psp_folder(path: &Path) -> bool {
+    path.ancestors().skip(1).take(3).filter_map(|p| p.file_name()).any(|n| {
+        let n = n.to_string_lossy().to_lowercase();
+        let words: Vec<&str> = n.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        words.contains(&"psp") || (words.contains(&"playstation") && words.contains(&"portable"))
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -350,6 +624,198 @@ pub(crate) mod tests {
             out[i * sector + offset..i * sector + offset + 2048].copy_from_slice(s);
         }
         out
+    }
+
+    /// PARAM.SFO com os textos dados (formato 0x0204, terminados em zero).
+    pub(crate) fn sfo(fields: &[(&str, &str)]) -> Vec<u8> {
+        let mut keys = Vec::new();
+        let mut data = Vec::new();
+        let mut entries = Vec::new();
+        for (k, v) in fields {
+            let (ko, dof) = (keys.len() as u16, data.len() as u32);
+            keys.extend_from_slice(k.as_bytes());
+            keys.push(0);
+            let len = v.len() as u32 + 1;
+            let max = len.next_multiple_of(4);
+            data.extend_from_slice(v.as_bytes());
+            data.resize(data.len() + (max - len + 1) as usize, 0);
+            entries.extend_from_slice(&ko.to_le_bytes());
+            entries.extend_from_slice(&0x0204u16.to_le_bytes());
+            entries.extend_from_slice(&len.to_le_bytes());
+            entries.extend_from_slice(&max.to_le_bytes());
+            entries.extend_from_slice(&dof.to_le_bytes());
+        }
+        keys.resize(keys.len().next_multiple_of(4), 0);
+        let key_start = 20 + entries.len() as u32;
+        let data_start = key_start + keys.len() as u32;
+        let mut out = b"\0PSF".to_vec();
+        out.extend_from_slice(&0x0101u32.to_le_bytes());
+        out.extend_from_slice(&key_start.to_le_bytes());
+        out.extend_from_slice(&data_start.to_le_bytes());
+        out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+        out.extend(entries);
+        out.extend(keys);
+        out.extend(data);
+        out
+    }
+
+    /// Registro de diretório ISO 9660 (pasta ou arquivo).
+    fn record(name: &str, lba: u32, len: u32, dir: bool) -> Vec<u8> {
+        let name = if dir { name.to_string() } else { format!("{name};1") };
+        let mut rec = vec![0u8; 33 + name.len() + 1];
+        rec[0] = rec.len() as u8;
+        rec[2..6].copy_from_slice(&lba.to_le_bytes());
+        rec[10..14].copy_from_slice(&len.to_le_bytes());
+        rec[25] = if dir { 2 } else { 0 };
+        rec[32] = name.len() as u8;
+        rec[33..33 + name.len()].copy_from_slice(name.as_bytes());
+        rec
+    }
+
+    /// UMD de PSP mínimo: PVD ("PSP GAME" se `marked`), raiz com `PSP_GAME/PARAM.SFO` e
+    /// `UMD_DATA.BIN`. Sem `sfo`, a pasta fica vazia.
+    pub(crate) fn umd(sfo: Option<&[u8]>, umd_data: &str, marked: bool) -> Vec<u8> {
+        let mut data = vec![[0u8; 2048]; 24];
+        data[16][..6].copy_from_slice(b"\x01CD001");
+        if marked {
+            data[16][8..16].copy_from_slice(b"PSP GAME");
+        }
+        let root = &mut data[16][156..190];
+        root[0] = 34;
+        root[2..6].copy_from_slice(&18u32.to_le_bytes());
+        root[10..14].copy_from_slice(&2048u32.to_le_bytes());
+        let mut dir = record("PSP_GAME", 19, 2048, true);
+        dir.extend(record("UMD_DATA.BIN", 21, umd_data.len() as u32, false));
+        data[18][..dir.len()].copy_from_slice(&dir);
+        if let Some(sfo) = sfo {
+            let rec = record("PARAM.SFO", 20, sfo.len() as u32, false);
+            data[19][..rec.len()].copy_from_slice(&rec);
+            data[20][..sfo.len()].copy_from_slice(sfo);
+        }
+        data[21][..umd_data.len()].copy_from_slice(umd_data.as_bytes());
+        data.concat()
+    }
+
+    /// EBOOT.PBP mínimo: cabeçalho, PARAM.SFO e um "programa" qualquer.
+    pub(crate) fn pbp(sfo: &[u8]) -> Vec<u8> {
+        let mut out = b"\0PBP".to_vec();
+        out.extend_from_slice(&0x10000u32.to_le_bytes());
+        let start = 40u32;
+        let end = start + sfo.len() as u32;
+        out.extend_from_slice(&start.to_le_bytes());
+        for _ in 0..7 {
+            out.extend_from_slice(&end.to_le_bytes());
+        }
+        out.extend_from_slice(sfo);
+        out.extend_from_slice(&[0x7f, b'E', b'L', b'F', 0, 0, 0, 0]);
+        out
+    }
+
+    /// .cso (CISO v1) de uma imagem: blocos de 2048 comprimidos, um a cada três guardado cru.
+    pub(crate) fn cso(img: &[u8]) -> Vec<u8> {
+        use flate2::write::DeflateEncoder;
+        let blocks: Vec<&[u8]> = img.chunks(2048).collect();
+        let header = 24 + (blocks.len() + 1) * 4;
+        let mut body = Vec::new();
+        let mut index = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let pos = (header + body.len()) as u32;
+            if i % 3 == 2 {
+                index.push(pos | 0x8000_0000);
+                body.extend_from_slice(b);
+            } else {
+                index.push(pos);
+                let mut e = DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                e.write_all(b).unwrap();
+                body.extend(e.finish().unwrap());
+            }
+        }
+        index.push((header + body.len()) as u32);
+        let mut out = b"CISO".to_vec();
+        out.extend_from_slice(&24u32.to_le_bytes());
+        out.extend_from_slice(&(img.len() as u64).to_le_bytes());
+        out.extend_from_slice(&2048u32.to_le_bytes());
+        out.extend_from_slice(&[1, 0, 0, 0]);
+        for i in index {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        out.extend(body);
+        out
+    }
+
+    /// Cabeçalho de .chd v5 com uma entrada de metadados (`DVD ` ou `CHT2`).
+    pub(crate) fn chd(tag: &[u8; 4]) -> Vec<u8> {
+        let mut out = vec![0u8; 124];
+        out[..8].copy_from_slice(b"MComprHD");
+        out[12..16].copy_from_slice(&5u32.to_be_bytes());
+        out[48..56].copy_from_slice(&124u64.to_be_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&[0u8; 12]);
+        out
+    }
+
+    #[test]
+    fn psp_umd_iso() {
+        let s = sfo(&[("CATEGORY", "UG"), ("DISC_ID", "ULUS10041"), ("TITLE", "Jogo de Teste")]);
+        let want = Psp { serial: Some("ULUS-10041".into()), title: Some("Jogo de Teste".into()), homebrew: false };
+        assert_eq!(kind(io::Cursor::new(umd(Some(&s), "ULUS-10041|0001|0001|G", true))), Kind::Psp(want));
+        // sem PARAM.SFO: o código vem do UMD_DATA.BIN
+        let k = kind(io::Cursor::new(umd(None, "ULES-00151|0001|0001|G", false)));
+        assert_eq!(k, Kind::Psp(Psp { serial: Some("ULES-00151".into()), title: None, homebrew: false }));
+        // PS1 e PS2 continuam iguais
+        assert!(matches!(kind(io::Cursor::new(iso("BOOT2 = cdrom0:\\SLUS_209.46;1\n", 2048, 0))), Kind::Ps(Disc { ps2: true, .. })));
+        assert!(matches!(kind(io::Cursor::new(iso("BOOT = cdrom:\\SCUS_944.26;1\n", 2352, 24))), Kind::Ps(Disc { ps2: false, .. })));
+    }
+
+    #[test]
+    fn cso_is_read_by_blocks() {
+        let s = sfo(&[("CATEGORY", "UG"), ("DISC_ID", "NPJH50001"), ("TITLE", "Comprimido")]);
+        let img = umd(Some(&s), "NPJH-50001|0001", true);
+        let c = cso(&img);
+        // o leitor devolve a imagem inteira, igual, de qualquer ponto
+        let mut r = Ciso::new(io::Cursor::new(&c)).unwrap();
+        let mut back = Vec::new();
+        r.read_to_end(&mut back).unwrap();
+        assert_eq!(back, img);
+        r.seek(SeekFrom::Start(20 * 2048 + 5)).unwrap();
+        let mut b = [0u8; 4];
+        r.read_exact(&mut b).unwrap();
+        assert_eq!(b, img[20 * 2048 + 5..20 * 2048 + 9]);
+        assert!(matches!(kind(io::Cursor::new(&c)), Kind::Psp(Psp { serial: Some(ref x), .. }) if x == "NPJH-50001"));
+        // .cso de PS2 continua PS2
+        let ps2 = cso(&iso("BOOT2 = cdrom0:\\SLUS_209.46;1\n", 2048, 0));
+        assert_eq!(kind(io::Cursor::new(ps2)), Kind::Ps(Disc { ps2: true, serial: Some("SLUS-20946".into()) }));
+        // cortado ou estragado: não dá panic
+        for cut in [0, 10, 30, c.len() / 2] {
+            let _ = kind(io::Cursor::new(&c[..cut]));
+        }
+    }
+
+    #[test]
+    fn pbp_category() {
+        let psp = pbp(&sfo(&[("CATEGORY", "MG"), ("DISC_ID", "UCJS10041"), ("TITLE", "Cubo")]));
+        assert_eq!(kind(io::Cursor::new(&psp)), Kind::Psp(Psp { serial: Some("UCJS-10041".into()), title: Some("Cubo".into()), homebrew: true }));
+        // clássico de PS1 vendido para o PSP
+        let ps1 = pbp(&sfo(&[("CATEGORY", "ME"), ("DISC_ID", "SLUS00067"), ("TITLE", "Velho")]));
+        assert_eq!(pbp_kind(io::Cursor::new(ps1)), Kind::Ps(Disc { ps2: false, serial: Some("SLUS-00067".into()) }));
+        // cabeçalho estragado
+        let mut bad = psp.clone();
+        bad[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(pbp_kind(io::Cursor::new(&bad)), Kind::Unknown);
+        assert_eq!(pbp_kind(io::Cursor::new(&psp[..20])), Kind::Unknown);
+        assert_eq!(parse_sfo(b"\0PSF\x01\x01\0\0\xff\xff\xff\xff"), None);
+    }
+
+    #[test]
+    fn chd_dvd_by_folder() {
+        let dvd = chd(b"DVD ");
+        let k = |p: &str| chd_kind(io::Cursor::new(&dvd), Path::new(p));
+        assert!(matches!(k("/jogos/PSP/Jogo.chd"), Kind::Psp(_)));
+        assert!(matches!(k("/roms/Sony - PlayStation Portable/Jogo.chd"), Kind::Psp(_)));
+        assert!(matches!(k("/jogos/ps2/Jogo.chd"), Kind::Ps(Disc { ps2: true, .. })));
+        assert!(matches!(k("/jogos/pspotato/Jogo.chd"), Kind::Ps(Disc { ps2: true, .. })));
+        // CD fica com o PS1 mesmo numa pasta de PSP
+        assert!(matches!(chd_kind(io::Cursor::new(chd(b"CHT2")), Path::new("/psp/x.chd")), Kind::Unknown));
     }
 
     #[test]

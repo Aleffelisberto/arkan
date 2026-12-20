@@ -161,7 +161,15 @@ impl Hub {
         self.error_seq += 1;
     }
 
+    /// Nome dos saves do jogo: o do arquivo, menos no `EBOOT.PBP` do PSP (todo homebrew
+    /// tem esse nome), que usa o nome do jogo. O hub passa esse nome ao runtime (`--stem`).
     fn save_stem(g: &Game) -> String {
+        arkan_library::save_stem(&Self::file_stem(g), &g.name)
+    }
+
+    /// Nome do arquivo do jogo sem extensão (o de dentro do .zip, se for o caso): o que o
+    /// runtime usa quando não recebe `--stem`.
+    fn file_stem(g: &Game) -> String {
         let f = g.inner.clone().unwrap_or_else(|| g.path.file_name().unwrap_or_default().to_string_lossy().into_owned());
         let f = Path::new(&f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(f);
         Path::new(&f).file_stem().unwrap_or_default().to_string_lossy().into_owned()
@@ -323,7 +331,7 @@ impl Hub {
     }
 }
 
-const ALL_CONSOLES: [Console; 5] = [Console::Snes, Console::Ps1, Console::Ps2, Console::N64, Console::Gba];
+const ALL_CONSOLES: [Console; 6] = [Console::Snes, Console::Ps1, Console::Ps2, Console::N64, Console::Gba, Console::Psp];
 
 fn console_key(c: Console) -> &'static str {
     match c {
@@ -332,6 +340,7 @@ fn console_key(c: Console) -> &'static str {
         Console::Ps2 => "PS2",
         Console::N64 => "N64",
         Console::Gba => "GBA",
+        Console::Psp => "PSP",
     }
 }
 
@@ -499,8 +508,8 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
 // ---------------------------------------------------------------------------
 
 /// Emulador (core libretro) de cada console: bsnes no SNES, SwanStation no PS1,
-/// Mupen64Plus-Next (angrylion na nativa, paraLLEl-RDP acima) no N64, mGBA no GBA e
-/// ParaLLEl PS2 (PCSX2, pela GPU com Vulkan) no PS2.
+/// Mupen64Plus-Next (angrylion na nativa, paraLLEl-RDP acima) no N64, mGBA no GBA,
+/// ParaLLEl PS2 (PCSX2, pela GPU com Vulkan) no PS2 e PPSSPP (Vulkan) no PSP.
 fn core_name(c: Console) -> &'static str {
     match c {
         Console::Snes => "bsnes",
@@ -508,6 +517,7 @@ fn core_name(c: Console) -> &'static str {
         Console::N64 => "mupen64plus_next",
         Console::Gba => "mgba",
         Console::Ps2 => "pcsx2",
+        Console::Psp => "ppsspp",
     }
 }
 
@@ -656,6 +666,50 @@ fn ensure_core(data: &Path, c: Console) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Arquivos que o PPSSPP lê de `system/PPSSPP` (fontes do sistema do PSP, desenhos dos
+/// diálogos do console, `compat.ini` com os ajustes por jogo do próprio PPSSPP). Vêm do
+/// buildbot do libretro, como o core, na primeira vez que um jogo de PSP abre. O
+/// `ppge_atlas.zim` é gravado por último: sem ele, o pacote é baixado de novo.
+fn ensure_psp_assets(data: &Path) -> Result<()> {
+    let _one_at_a_time = CORE_DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner());
+    let system = data.join("system");
+    const LAST: &str = "PPSSPP/ppge_atlas.zim";
+    if system.join(LAST).exists() {
+        return Ok(());
+    }
+    let url = "https://buildbot.libretro.com/assets/system/PPSSPP.zip";
+    eprintln!("baixando os arquivos do PSP: {url}");
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(60)).build();
+    let mut body = Vec::new();
+    agent
+        .get(url)
+        .call()
+        .context("falha ao baixar os arquivos do PSP")?
+        .into_reader()
+        .take(128 * 1024 * 1024)
+        .read_to_end(&mut body)?;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(body))?;
+    let mut last = None;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        // só caminhos dentro de PPSSPP/, sem ".." nem absolutos
+        let Some(rel) = f.enclosed_name().filter(|p| p.starts_with("PPSSPP")) else { continue };
+        if f.is_dir() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes)?;
+        if rel == Path::new(LAST) {
+            last = Some(bytes);
+            continue;
+        }
+        arkan_library::write_atomic(&system.join(rel), &bytes)?;
+    }
+    let last = last.context("o pacote do PSP não tem os arquivos esperados")?;
+    arkan_library::write_atomic(&system.join(LAST), &last)?;
+    Ok(())
+}
+
 /// Posição e tamanho da janela do app (`window.json`, gravado pelo `arkan-app`) no
 /// formato do `--window` do runtime. Só vale quando o hub foi aberto pelo app.
 fn app_window(data: &Path) -> Option<String> {
@@ -689,10 +743,13 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
         if game.console == Console::Ps2 && ps2_bios(&data).is_none() {
             bail!("falta a BIOS do PS2: coloque o arquivo de 4 MB (ex.: SCPH-70012.bin) numa das suas pastas de jogos e procure de novo");
         }
-        if game.console == Console::Ps2 && !vulkan_ready() {
-            bail!("o PS2 precisa do Vulkan (MoltenVK): rode scripts/macos-vulkan.sh e abra o jogo de novo");
+        if matches!(game.console, Console::Ps2 | Console::Psp) && !vulkan_ready() {
+            bail!("o {} precisa do Vulkan (MoltenVK): rode scripts/macos-vulkan.sh e abra o jogo de novo", console_key(game.console));
         }
         let core = ensure_core(&data, game.console)?;
+        if game.console == Console::Psp {
+            ensure_psp_assets(&data)?;
+        }
         let bin = runtime_bin();
         if !bin.exists() {
             bail!("não achei o arkan-run em {} (rode cargo build -p arkan-run)", bin.display());
@@ -703,6 +760,11 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
         // o runtime sabe que foi aberto pelo hub: para reabrir o jogo, sai com EXIT_RESTART
         cmd.env("ARKAN_HUB", "1");
         cmd.arg("--core").arg(&core).arg("--rom").arg(&game.path).arg("--data").arg(&data);
+        // nome dos saves, quando não é o do arquivo (EBOOT.PBP do PSP)
+        let stem = Hub::save_stem(&game);
+        if stem != Hub::file_stem(&game) {
+            cmd.arg("--stem").arg(stem);
+        }
         if resume {
             cmd.arg("--resume");
         }
@@ -1265,8 +1327,8 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             if let Some(x) = b["sharp_3d"].as_bool() {
                 v.sharp_3d = x;
             }
-            // {"ps1_resolution" | "ps2_resolution" | "n64_resolution": n}: no passo que o core aceita
-            for (key, c) in [("ps2_resolution", Console::Ps2), ("ps1_resolution", Console::Ps1), ("n64_resolution", Console::N64)] {
+            // {"ps1_resolution" | "ps2_resolution" | "n64_resolution" | "psp_resolution": n}: no passo que o core aceita
+            for (key, c) in [("ps2_resolution", Console::Ps2), ("ps1_resolution", Console::Ps1), ("n64_resolution", Console::N64), ("psp_resolution", Console::Psp)] {
                 if let Some(x) = b[key].as_u64() {
                     v.set_resolution(c, x.min(16) as u32);
                 }

@@ -1,6 +1,6 @@
 // Capa gerada para jogo sem capa no libretro-thumbnails (ou sem internet).
 //
-// Segue um padrão: na capa, a mídia do console (cartucho, disco ou estojo, desenhados do zero,
+// Segue um padrão: na capa, a mídia do console (cartucho, disco, estojo ou UMD, desenhados do zero,
 // sem logos) com uma etiqueta na cor do console, uma estampa e o nome do jogo; no fundo, só a
 // estampa. A estampa, a posição do brilho e os detalhes vêm do id do jogo, então
 // cada jogo tem a sua e ela nunca muda (o mesmo SVG sempre: nada pisca ao atualizar a tela).
@@ -13,8 +13,9 @@ const PAL: Record<Console, string[]> = {
   PS2: ['#2a5ae0', '#6ea0ff', '#163a9c'],
   N64: ['#e63c3c', '#f0c828', '#28aa5a', '#3264e6'],
   GBA: ['#6a52e0', '#a896ff', '#4632b4'],
+  PSP: ['#3a9ab4', '#8fd0de', '#1e5a6e'],
 }
-const NAME: Record<Console, string> = { SNES: 'SUPER NINTENDO', PS1: 'PLAYSTATION', PS2: 'PLAYSTATION 2', N64: 'NINTENDO 64', GBA: 'GAME BOY ADVANCE' }
+const NAME: Record<Console, string> = { SNES: 'SUPER NINTENDO', PS1: 'PLAYSTATION', PS2: 'PLAYSTATION 2', N64: 'NINTENDO 64', GBA: 'GAME BOY ADVANCE', PSP: 'PLAYSTATION PORTABLE' }
 
 function seed(s: string): number {
   let h = 2166136261
@@ -101,7 +102,7 @@ function label(id: string, game: Game, n: number, r: () => number, pal: string[]
   return p.join('')
 }
 
-/** A mídia do console, desenhada do zero (sem logos): cartucho, disco ou estojo. */
+/** A mídia do console, desenhada do zero (sem logos): cartucho, disco, estojo ou UMD. */
 function media(game: Game, n: number, r: () => number, pal: string[], id: string): string {
   const p: string[] = []
   // sombra no "chão"
@@ -137,6 +138,17 @@ function media(game: Game, n: number, r: () => number, pal: string[], id: string
       p.push(`<g clip-path="url(#${id}d)">${label(id, game, n, r, pal, 32, 30, 236, 236, 0, { cols: 14, fs: 17, maxLines: 2, center: true, titleY: 228, nameY: 80 })}</g>`)
       p.push(`<circle cx="150" cy="148" r="34" fill="#e6e6ec"/><circle cx="150" cy="148" r="26" fill="#bcbcc6"/><circle cx="150" cy="148" r="12" fill="#0c0c11"/>`)
       p.push(`<path d="M80 70 A100 100 0 0 1 150 40" stroke="#fff" stroke-width="10" opacity=".12" fill="none" stroke-linecap="round"/>`)
+      break
+    }
+    case 'PSP': {
+      // UMD: capinha de plástico escuro com o topo arredondado, a etiqueta quase toda na
+      // frente e, em cima, a janelinha por onde se vê o disco
+      p.push(`<path d="M58 96 Q58 40 150 34 Q242 40 242 96 V246 Q242 258 230 258 H70 Q58 258 58 246 Z" fill="#26262e"/>`)
+      p.push(`<path d="M58 96 Q58 40 150 34 Q242 40 242 96 V104 Q242 52 150 46 Q58 52 58 104 Z" fill="#3a3a44"/>`)
+      p.push(`<circle cx="150" cy="70" r="20" fill="#9aa0ac"/><circle cx="150" cy="70" r="13" fill="#c4c8d0"/><circle cx="150" cy="70" r="5" fill="#26262e"/>`)
+      p.push(`<path d="M134 62 A18 18 0 0 1 150 52" stroke="#fff" stroke-width="3" opacity=".35" fill="none" stroke-linecap="round"/>`)
+      p.push(label(id, game, n, r, pal, 72, 100, 156, 146, 6, { cols: 13, fs: 16 }))
+      p.push(`<rect x="100" y="250" width="100" height="4" rx="2" fill="#1a1a20"/>`)
       break
     }
     default: {
