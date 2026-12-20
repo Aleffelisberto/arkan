@@ -11,6 +11,8 @@ pub mod battery;
 pub mod compat;
 mod disc;
 mod sevenz;
+mod sniff;
+pub use sniff::Skipped;
 pub mod controls;
 pub mod game_settings;
 pub use game_settings::GameSettings;
@@ -31,6 +33,12 @@ pub enum Error {
     SevenZip(String),
     #[error("nenhum jogo compatível dentro de {0}")]
     EmptyArchive(PathBuf),
+    /// jogo de um console que o Arkan não tem (o nome do console)
+    #[error("é um jogo de {0}, console que o Arkan ainda não tem")]
+    OtherConsole(&'static str),
+    /// o .cue pede uma faixa que não está na pasta
+    #[error("falta o arquivo {0}, que o .cue pede: ele precisa ficar na mesma pasta")]
+    MissingTrack(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -120,40 +128,118 @@ pub struct Game {
 
 /// Percorre as pastas (até 4 níveis) e devolve os jogos, sem repetir o mesmo CRC.
 pub fn scan(folders: &[PathBuf]) -> Vec<Game> {
+    scan_report(folders).0
+}
+
+/// O mesmo que `scan`, mais os arquivos que pareciam jogo e ficaram de fora, com o motivo.
+pub fn scan_report(folders: &[PathBuf]) -> (Vec<Game>, Vec<Skipped>) {
     let mut out: Vec<Game> = Vec::new();
+    let mut skipped = Vec::new();
     for f in folders {
-        walk(f, 0, &mut out);
+        walk(f, 0, &mut out, &mut skipped);
     }
     // Antes de ordenar: a mesma ROM em duas pastas com nomes diferentes não fica vizinha
     // depois da ordenação por título, e id repetido quebra a lista do hub (chave do Svelte).
     let mut seen = HashSet::new();
     out.retain(|g| seen.insert(g.id.clone()));
     out.sort_by_key(|g| g.title.to_lowercase());
-    out
+    skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    (out, skipped)
 }
 
-fn walk(dir: &Path, depth: u32, out: &mut Vec<Game>) {
+fn walk(dir: &Path, depth: u32, out: &mut Vec<Game>, skipped: &mut Vec<Skipped>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
+    let entries: Vec<_> = rd.flatten().collect();
+    // faixas que algum .cue daqui já usa: o .bin delas não é outro jogo
+    let mut tracks = HashSet::new();
+    for e in &entries {
+        let p = e.path();
+        // só arquivo comum: abrir um FIFO com nome de .cue travaria a busca
+        if ext_of(&p) == "cue" && std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
+            let mut text = String::new();
+            if File::open(&p).and_then(|f| f.take(64 * 1024).read_to_string(&mut text)).is_ok() {
+                tracks.extend(disc::cue_files(&text).into_iter().map(|t| base_name(&t).to_lowercase()));
+            }
+        }
+    }
+    for e in entries {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
+        // ocultos, e os "._jogo.zip" que o Mac deixa em pendrives (só metadados)
         if name.starts_with('.') {
             continue;
         }
         // segue links; FIFO, socket e dispositivo ficam de fora (abrir um FIFO trava)
         let Ok(meta) = std::fs::metadata(&p) else { continue };
+        let lower = name.to_lowercase();
         if meta.is_dir() {
-            if depth < 4 {
-                walk(&p, depth + 1, out);
+            // o Safari baixa numa pasta "jogo.zip.download"
+            if let Some(reason) = sniff::by_name(&lower) {
+                skipped.push(Skipped { path: p, reason });
+            } else if depth < 4 {
+                walk(&p, depth + 1, out, skipped);
             }
             continue;
         }
-        if !meta.is_file() {
+        if !meta.is_file() || tracks.contains(&lower) {
             continue;
         }
-        if let Ok(Some(g)) = identify(&p) {
-            out.push(g);
+        match examine(&p) {
+            Examined::Game(g) => out.push(*g),
+            Examined::Skipped(reason) => skipped.push(Skipped { path: p, reason }),
+            Examined::Nothing => {}
         }
+    }
+}
+
+/// O que um arquivo é para a biblioteca.
+pub enum Examined {
+    Game(Box<Game>),
+    /// parecia jogo, mas não dá para abrir: o motivo, para a pessoa
+    Skipped(String),
+    /// não é jogo (foto, documento, instalador)
+    Nothing,
+}
+
+/// Examina um arquivo: jogo, jogo que não dá para abrir (com o motivo) ou nada.
+pub fn examine(path: &Path) -> Examined {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if let Some(reason) = sniff::by_name(&name) {
+        return Examined::Skipped(reason);
+    }
+    let archive = matches!(ext_of(path).as_str(), "zip" | "7z");
+    match identify(path) {
+        Ok(Some(g)) => Examined::Game(Box::new(g)),
+        Ok(None) if archive => {
+            let names = archive_names(path);
+            // um .nes, um .rar ou um pedaço dentro do compactado
+            if let Some(reason) = names.iter().find_map(|n| sniff::by_name(&base_name(n).to_lowercase())) {
+                Examined::Skipped(reason)
+            } else if names.iter().any(|n| matches!(ext_of_name(n).as_str(), "zip" | "7z")) {
+                Examined::Skipped("tem outro arquivo compactado dentro: extraia este primeiro e deixe o de dentro na pasta".into())
+            } else {
+                Examined::Nothing
+            }
+        }
+        Ok(None) => Examined::Nothing,
+        Err(Error::OtherConsole(c)) => Examined::Skipped(format!("é um jogo de {c}, console que o Arkan ainda não tem")),
+        Err(e @ Error::MissingTrack(_)) => Examined::Skipped(e.to_string()),
+        // compactado que não abre: quase sempre um download que parou no meio
+        Err(_) if archive => Examined::Skipped("o arquivo está incompleto ou corrompido (o download pode ter parado no meio): baixe de novo".into()),
+        Err(_) => Examined::Nothing,
+    }
+}
+
+/// Nomes dentro de um .zip ou .7z (vazio se não abrir).
+fn archive_names(path: &Path) -> Vec<String> {
+    match archive_ext(path).as_str() {
+        "zip" => File::open(path)
+            .ok()
+            .and_then(|f| zip::ZipArchive::new(f).ok())
+            .map(|z| z.file_names().map(String::from).collect())
+            .unwrap_or_default(),
+        "7z" => sevenz::names(path),
+        _ => Vec::new(),
     }
 }
 
@@ -166,6 +252,23 @@ pub fn looks_like_game(p: &Path) -> bool {
 
 fn ext_of(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Extensão para decidir como abrir: nos compactados (.zip e .7z), vale o que o arquivo é por
+/// dentro, não o nome. Sites de jogos entregam 7z com nome de .zip (e o contrário), e o
+/// jogo sumia da biblioteca sem aviso.
+fn archive_ext(p: &Path) -> String {
+    let ext = ext_of(p);
+    if ext != "zip" && ext != "7z" {
+        return ext;
+    }
+    let mut head = [0u8; 6];
+    let read = File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head));
+    match read {
+        Ok(()) if head == [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C] => "7z".into(),
+        Ok(()) if head.starts_with(b"PK") => "zip".into(),
+        _ => ext,
+    }
 }
 
 fn stem_of(name: &str) -> &str {
@@ -211,10 +314,10 @@ fn apply_disc(console: Console, disc: Option<&disc::Disc>) -> Console {
 
 /// Identifica um arquivo. `Ok(None)` quando não é jogo de um console suportado.
 pub fn identify(path: &Path) -> Result<Option<Game>> {
-    let ext = ext_of(path);
     if !std::fs::metadata(path)?.is_file() {
         return Ok(None);
     }
+    let ext = archive_ext(path);
     if ext == "7z" {
         return sevenz::identify(path);
     }
@@ -227,7 +330,7 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
             let size = f.size();
             drop(f);
             if matches!(console, Console::Ps1 | Console::Ps2) {
-                return Ok(Some(disc_in_zip(&mut z, path, i, &inner, console)?));
+                return disc_in_zip(&mut z, path, i, &inner, console);
             }
             if size > MAX_ROM {
                 continue;
@@ -240,20 +343,40 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
             };
             return Ok(Some(make_game(id, stem_of(&base_name(&inner)), console, path, Some(inner), size)));
         }
-        return Ok(None);
+        return zip_by_content(&mut z, path);
     }
-    let Some(mut console) = Console::from_ext(&ext) else { return Ok(None) };
+    if sniff::AMBIGUOUS.contains(&ext.as_str()) {
+        return loose_by_content(path);
+    }
+    let Some(console) = Console::from_ext(&ext) else { return Ok(None) };
+    // Discos: o mesmo formato serve a PS1 e PS2. O SYSTEM.CNF diz qual é (BOOT2 = PS2)
+    // e traz o código do jogo (ex.: SLUS_209.46), que vira o id. E diz se nem é de
+    // PlayStation: um .iso de instalador ou de PSP não vira "jogo de PS2".
+    let kind = match ext.as_str() {
+        "iso" => disc::kind_of(path),
+        "cue" => {
+            if let Some(track) = disc::cue_track(path).filter(|t| !t.exists()) {
+                return Err(Error::MissingTrack(base_name(&track.to_string_lossy())));
+            }
+            disc::cue_kind(path)
+        }
+        "chd" => disc::read_chd(path).map(disc::Kind::Ps).unwrap_or(disc::Kind::Unknown),
+        _ => disc::Kind::Unknown,
+    };
+    loose_game(path, console, kind)
+}
+
+/// Monta o jogo de um arquivo solto, já com o que o disco disse (se for disco).
+fn loose_game(path: &Path, console: Console, kind: disc::Kind) -> Result<Option<Game>> {
+    let disc = match kind {
+        disc::Kind::Ps(d) => Some(d),
+        disc::Kind::Other(c) => return Err(Error::OtherConsole(c)),
+        disc::Kind::NotGame => return Ok(None),
+        disc::Kind::Unknown => None,
+    };
     // (o metadata de cima já garantiu arquivo comum: um FIFO aqui travaria a leitura)
     let size = std::fs::metadata(path)?.len();
-    // Discos: o mesmo formato serve a PS1 e PS2. O SYSTEM.CNF diz qual é (BOOT2 = PS2)
-    // e traz o código do jogo (ex.: SLUS_209.46), que vira o id.
-    let disc = match ext.as_str() {
-        "iso" => disc::read_iso(path),
-        "cue" => disc::read_cue(path),
-        "chd" => disc::read_chd(path),
-        _ => None,
-    };
-    console = apply_disc(console, disc.as_ref());
+    let console = apply_disc(console, disc.as_ref());
     let id = match console {
         Console::Snes | Console::N64 | Console::Gba if size > MAX_ROM => return Ok(None),
         Console::Snes | Console::N64 | Console::Gba => content_crc(console, &mut read_rom(File::open(path)?)?),
@@ -264,6 +387,23 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
     };
     let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Some(make_game(id, stem_of(&fname), console, path, None, size)))
+}
+
+/// `.bin`, `.img`, `.mdf`, `.rom`: a extensão não diz o console. Cartucho pelo cabeçalho;
+/// senão, disco pelo sistema de arquivos (um .bin de PS1 sem o .cue abre do mesmo jeito).
+fn loose_by_content(path: &Path) -> Result<Option<Game>> {
+    let mut head = Vec::new();
+    File::open(path)?.take(sniff::HEAD as u64).read_to_end(&mut head)?;
+    match sniff::cart(&head) {
+        Some(sniff::Cart::Ours(c)) => loose_game(path, c, disc::Kind::Unknown),
+        Some(sniff::Cart::Other(c)) => Err(Error::OtherConsole(c)),
+        None => match disc::kind_of(path) {
+            // disco de PlayStation: o .bin solto é quase sempre PS1 (o SYSTEM.CNF confirma)
+            k @ disc::Kind::Ps(_) => loose_game(path, Console::Ps1, k),
+            disc::Kind::Other(c) => Err(Error::OtherConsole(c)),
+            _ => Ok(None),
+        },
+    }
 }
 
 /// Código do disco (ex.: "SLUS-20743") de uma imagem .iso, .cue ou .chd já no disco.
@@ -282,7 +422,7 @@ pub fn disc_serial(path: &Path) -> Option<String> {
 /// a PS1 e PS2, então espia o SYSTEM.CNF lendo só o começo da entrada (sem extrair).
 /// PS1: o id é o CRC32 da maior faixa, que o zip já guarda no cabeçalho e é o mesmo das
 /// DATs do Redump. PS2: o código do jogo, como nos discos soltos; sem ele, o mesmo CRC.
-fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &str, console: Console) -> Result<Game> {
+fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &str, console: Console) -> Result<Option<Game>> {
     let (mut total, mut best) = (0u64, (0u64, 0u32));
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
@@ -291,31 +431,86 @@ fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &s
             best = (f.size(), f.crc32());
         }
     }
-    let disc = peek_disc_in_zip(z, idx, entry);
+    let disc = match peek_disc_in_zip(z, idx, entry) {
+        disc::Kind::Ps(d) => Some(d),
+        disc::Kind::Other(c) => return Err(Error::OtherConsole(c)),
+        disc::Kind::NotGame => return Ok(None),
+        // sem dar para ler: um .bin de extensão genérica não vira jogo no escuro
+        disc::Kind::Unknown if sniff::AMBIGUOUS.contains(&ext_of_name(entry).as_str()) => return Ok(None),
+        disc::Kind::Unknown => None,
+    };
     let console = apply_disc(console, disc.as_ref());
     let id = match disc.and_then(|d| d.serial) {
         Some(serial) if console == Console::Ps2 => serial,
         _ => format!("{:08x}", best.1),
     };
-    Ok(make_game(id, stem_of(&base_name(entry)), console, path, Some(entry.to_string()), total))
+    Ok(Some(make_game(id, stem_of(&base_name(entry)), console, path, Some(entry.to_string()), total)))
 }
 
 /// SYSTEM.CNF de um disco dentro do zip, lendo no máximo `DISC_PEEK` bytes da entrada.
 /// Qualquer erro vira `None` (fica a extensão): um zip estranho não some da biblioteca.
-fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> Option<disc::Disc> {
+fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> disc::Kind {
+    let unknown = disc::Kind::Unknown;
     match ext_of_name(entry).as_str() {
-        "iso" => disc::from_image(disc::Prefix::new(z.by_index(idx).ok()?, DISC_PEEK)),
-        "chd" => disc::chd_from(disc::Prefix::new(z.by_index(idx).ok()?, DISC_PEEK)),
+        "iso" | "bin" | "img" | "mdf" | "rom" => match z.by_index(idx) {
+            Ok(f) => disc::kind(disc::Prefix::new(f, DISC_PEEK)),
+            Err(_) => unknown,
+        },
+        "chd" => z
+            .by_index(idx)
+            .ok()
+            .and_then(|f| disc::chd_from(disc::Prefix::new(f, DISC_PEEK)))
+            .map(disc::Kind::Ps)
+            .unwrap_or(unknown),
         "cue" => {
             let mut text = String::new();
-            z.by_index(idx).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
-            let want = base_name(disc::cue_file(&text)?);
+            let Ok(f) = z.by_index(idx) else { return unknown };
+            if f.take(64 * 1024).read_to_string(&mut text).is_err() {
+                return unknown;
+            }
+            let Some(want) = disc::cue_file(&text).map(base_name) else { return unknown };
             // o materialize achata as pastas do zip, então a faixa é achada pelo nome do arquivo
-            let j = (0..z.len()).find(|&j| z.by_index_raw(j).is_ok_and(|f| !f.is_dir() && base_name(f.name()) == want))?;
-            disc::from_image(disc::Prefix::new(z.by_index(j).ok()?, DISC_PEEK))
+            let Some(j) = (0..z.len()).find(|&j| z.by_index_raw(j).is_ok_and(|f| !f.is_dir() && base_name(f.name()) == want)) else {
+                return unknown;
+            };
+            match z.by_index(j) {
+                Ok(f) => disc::kind(disc::Prefix::new(f, DISC_PEEK)),
+                Err(_) => unknown,
+            }
         }
-        _ => None,
+        _ => unknown,
     }
+}
+
+/// Dentro do zip, quando nada tem extensão de jogo: a maior entrada de extensão genérica
+/// (`.bin`, `.img`...), reconhecida pelo conteúdo. O `materialize` escolhe a mesma.
+fn zip_by_content(z: &mut zip::ZipArchive<File>, path: &Path) -> Result<Option<Game>> {
+    let Some(i) = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (f.name().to_string(), f.size(), f.is_dir())))) else {
+        return Ok(None);
+    };
+    let (inner, size) = {
+        let f = z.by_index_raw(i)?;
+        (f.name().to_string(), f.size())
+    };
+    let mut head = Vec::new();
+    z.by_index(i)?.take(sniff::HEAD as u64).read_to_end(&mut head)?;
+    match sniff::cart(&head) {
+        Some(sniff::Cart::Ours(c)) if size <= MAX_ROM => {
+            let id = content_crc(c, &mut read_rom(z.by_index(i)?)?);
+            Ok(Some(make_game(id, stem_of(&base_name(&inner)), c, path, Some(inner), size)))
+        }
+        Some(sniff::Cart::Ours(_)) => Ok(None),
+        Some(sniff::Cart::Other(c)) => Err(Error::OtherConsole(c)),
+        None => disc_in_zip(z, path, i, &inner, Console::Ps1),
+    }
+}
+
+/// Índice da maior entrada de extensão genérica, entre (nome, tamanho, é pasta).
+fn largest_ambiguous(list: impl Iterator<Item = (String, u64, bool)>) -> Option<usize> {
+    list.enumerate()
+        .filter(|(_, (n, size, dir))| !dir && *size > 0 && sniff::AMBIGUOUS.contains(&ext_of_name(n).as_str()))
+        .max_by_key(|(_, (_, size, _))| *size)
+        .map(|(i, _)| i)
 }
 
 fn make_game(id: String, name: &str, console: Console, path: &Path, inner: Option<String>, size: u64) -> Game {
@@ -403,10 +598,11 @@ pub fn thumbnail_name(name: &str) -> String {
 /// A pasta no cache leva o CRC32 do conteúdo: dois zips com um arquivo de mesmo nome e
 /// tamanho (uma tradução ao lado do original) não podem abrir um o jogo do outro.
 pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
-    if ext_of(path) == "7z" {
+    let ext = archive_ext(path);
+    if ext == "7z" {
         return sevenz::materialize(path, cache_dir);
     }
-    if ext_of(path) != "zip" {
+    if ext != "zip" {
         return Ok(path.to_path_buf());
     }
     let mut z = zip::ZipArchive::new(File::open(path)?)?;
@@ -432,7 +628,20 @@ pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
         extract_to(&mut z.by_index(i)?, &dir, &base)?;
         return Ok(out);
     }
-    Err(Error::EmptyArchive(path.to_path_buf()))
+    // nada com extensão de jogo: a mesma entrada genérica que o `identify` reconheceu
+    let i = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (f.name().to_string(), f.size(), f.is_dir()))))
+        .ok_or_else(|| Error::EmptyArchive(path.to_path_buf()))?;
+    let (base, size, crc) = {
+        let f = z.by_index_raw(i)?;
+        (safe_base(f.name()).ok_or_else(|| Error::EmptyArchive(path.to_path_buf()))?, f.size(), f.crc32())
+    };
+    let dir = cache_dir.join(format!("{crc:08x}"));
+    let out = dir.join(&base);
+    if !out.metadata().is_ok_and(|m| m.is_file() && m.len() == size) {
+        std::fs::create_dir_all(&dir)?;
+        extract_to(&mut z.by_index(i)?, &dir, &base)?;
+    }
+    Ok(out)
 }
 
 /// Extrai para `dir/base` via um temporário com nome próprio (`.<base>.<pid>.part`):
@@ -685,6 +894,115 @@ mod tests {
         let out = materialize(&sz, &cache).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), iso);
         assert_eq!(materialize(&sz, &cache).unwrap(), out);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn archive_by_content_not_name() {
+        // 7z baixado com nome de .zip: tem que abrir como 7z
+        let dir = test_dir("7z-as-zip");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let iso = disc::tests::iso("BOOT2 = cdrom0:\\SLUS_207.43;1\n", 2048, 0);
+        std::fs::write(src.join("Jogo (USA).iso"), &iso).unwrap();
+        let sz = dir.join("Jogo (USA).zip");
+        sevenz_rust2::compress_to_path(&src, &sz).unwrap();
+        let g = identify(&sz).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str()), (Console::Ps2, "SLUS-20743"));
+        let out = materialize(&sz, &dir.join("cache")).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), iso);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn skipped_reason(p: &Path) -> String {
+        match examine(p) {
+            Examined::Skipped(r) => r,
+            Examined::Game(g) => panic!("{} virou jogo: {:?}", p.display(), g.console),
+            Examined::Nothing => panic!("{} ficou sem motivo", p.display()),
+        }
+    }
+
+    fn zip_with(path: &Path, files: &[(&str, &[u8])]) {
+        let mut w = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, data) in files {
+            w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn content_decides_not_extension() {
+        let dir = test_dir("conteudo");
+        // .bin de PS1 sem o .cue: o disco diz que é jogo
+        let ps1 = disc::tests::iso("BOOT = cdrom:\\SLUS_000.67;1\n", 2352, 24);
+        std::fs::write(dir.join("Jogo Solto.bin"), &ps1).unwrap();
+        let g = identify(&dir.join("Jogo Solto.bin")).unwrap().unwrap();
+        assert_eq!(g.console, Console::Ps1);
+        // PS1 antigo, sem SYSTEM.CNF, só com PSX.EXE
+        std::fs::write(dir.join("Antigo.iso"), disc::tests::iso_with("PSX.EXE", "x", 2048, 0)).unwrap();
+        assert_eq!(identify(&dir.join("Antigo.iso")).unwrap().unwrap().console, Console::Ps1);
+        // .iso que não é jogo (um instalador): some sem reclamar
+        std::fs::write(dir.join("Programa.iso"), disc::tests::iso_with("README.TXT", "oi", 2048, 0)).unwrap();
+        assert!(matches!(examine(&dir.join("Programa.iso")), Examined::Nothing));
+        // .bin qualquer (firmware, dados): nada
+        std::fs::write(dir.join("firmware.bin"), vec![7u8; 4096]).unwrap();
+        assert!(matches!(examine(&dir.join("firmware.bin")), Examined::Nothing));
+        // .bin que é cartucho de GBA
+        let mut gba = vec![0u8; 0x400];
+        gba[4..8].copy_from_slice(&[0x24, 0xFF, 0xAE, 0x51]);
+        gba[0xB2] = 0x96;
+        std::fs::write(dir.join("Aventura.bin"), &gba).unwrap();
+        assert_eq!(identify(&dir.join("Aventura.bin")).unwrap().unwrap().console, Console::Gba);
+        // zip só com o .bin do disco: acha pelo conteúdo e extrai o mesmo
+        zip_with(&dir.join("Disco.zip"), &[("Disco/track.bin", &ps1)]);
+        let g = identify(&dir.join("Disco.zip")).unwrap().unwrap();
+        assert_eq!(g.console, Console::Ps1);
+        let out = materialize(&dir.join("Disco.zip"), &dir.join("cache")).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), ps1);
+        // e um 7z com o .bin do GBA
+        let src = dir.join("src7z");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("rom.bin"), &gba).unwrap();
+        sevenz_rust2::compress_to_path(&src, dir.join("Gba.7z")).unwrap();
+        assert_eq!(identify(&dir.join("Gba.7z")).unwrap().unwrap().console, Console::Gba);
+        let out = materialize(&dir.join("Gba.7z"), &dir.join("cache")).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), gba);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn explains_what_was_left_out() {
+        let dir = test_dir("motivos");
+        // PSP e GameCube: console que ainda não tem
+        std::fs::write(dir.join("Psp.iso"), disc::tests::iso_with("UMD_DATA.BIN", "x", 2048, 0)).unwrap();
+        assert!(skipped_reason(&dir.join("Psp.iso")).contains("PSP"));
+        let mut gc = vec![0u8; 0x8000];
+        gc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        std::fs::write(dir.join("Cubo.iso"), &gc).unwrap();
+        assert!(skipped_reason(&dir.join("Cubo.iso")).contains("GameCube"));
+        // .cue sem a faixa ao lado
+        std::fs::write(dir.join("Sozinho.cue"), "FILE \"Sozinho (Track 1).bin\" BINARY\n").unwrap();
+        assert!(skipped_reason(&dir.join("Sozinho.cue")).contains("Sozinho (Track 1).bin"));
+        // zip com jogo de NES dentro
+        zip_with(&dir.join("Mario.zip"), &[("Mario.nes", b"NES\x1a\x02\x01")]);
+        assert!(skipped_reason(&dir.join("Mario.zip")).contains("NES"));
+        // zip dentro de zip
+        zip_with(&dir.join("Pacote.zip"), &[("Jogo.7z", b"7z")]);
+        assert!(skipped_reason(&dir.join("Pacote.zip")).contains("compactado dentro"));
+        // download que parou no meio: o zip cortado não abre
+        zip_with(&dir.join("cheio.zip"), &[("Jogo.iso", &vec![1u8; 100_000])]);
+        let bytes = std::fs::read(dir.join("cheio.zip")).unwrap();
+        std::fs::write(dir.join("Cortado.zip"), &bytes[..bytes.len() / 2]).unwrap();
+        assert!(skipped_reason(&dir.join("Cortado.zip")).contains("incompleto"));
+        // ainda baixando
+        std::fs::write(dir.join("Jogo.iso.crdownload"), b"x").unwrap();
+        assert!(skipped_reason(&dir.join("Jogo.iso.crdownload")).contains("baixando"));
+        // e o relatório da busca junta tudo, sem repetir as faixas do .cue
+        std::fs::remove_file(dir.join("cheio.zip")).unwrap();
+        let (games, skipped) = scan_report(std::slice::from_ref(&dir));
+        assert!(games.is_empty());
+        assert_eq!(skipped.len(), 7);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

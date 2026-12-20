@@ -83,18 +83,65 @@ impl<R: Read + Seek> Image<R> {
 /// Lê o SYSTEM.CNF de uma imagem, tentando os formatos de setor comuns
 /// (2048 puro, 2352 em Mode 2 e em Mode 1).
 pub fn from_image<R: Read + Seek>(r: R) -> Option<Disc> {
+    match kind(r) {
+        Kind::Ps(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// O que um disco é, olhando o conteúdo (não o nome do arquivo).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// jogo de PlayStation (PS1 ou PS2)
+    Ps(Disc),
+    /// jogo de um console que o Arkan não tem (nome para mostrar)
+    Other(&'static str),
+    /// disco que dá para ler, mas não é jogo (instalador, filmes, arquivos)
+    NotGame,
+    /// não deu para ler como disco: fica com o que a extensão diz
+    Unknown,
+}
+
+/// Olha o disco: cabeçalho de GameCube/Wii, ISO 9660 nos três formatos de setor comuns
+/// (2048 puro, 2352 em Mode 2 e em Mode 1) e, dentro dele, o que tem na raiz.
+pub fn kind<R: Read + Seek>(r: R) -> Kind {
     let mut r = Some(r);
+    // GameCube e Wii não usam ISO 9660: o número mágico fica no cabeçalho
+    if let Some(f) = r.as_mut() {
+        let mut h = [0u8; 0x20];
+        if f.seek(SeekFrom::Start(0)).is_ok() && f.read_exact(&mut h).is_ok() {
+            if h[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+                return Kind::Other("GameCube");
+            }
+            if h[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
+                return Kind::Other("Wii");
+            }
+        }
+    }
     for (sector, offset) in [(2048, 0), (2352, 24), (2352, 16)] {
-        let mut img = Image { r: r.take()?, sector, offset };
+        let Some(f) = r.take() else { return Kind::Unknown };
+        let mut img = Image { r: f, sector, offset };
         if img.is_iso9660() {
-            // ISO 9660 sem SYSTEM.CNF: não é jogo de PlayStation (ou é um disco de PS2 sem
-            // jogo); fica com o que a extensão disse
-            let cnf = img.root_file("SYSTEM.CNF")?;
-            return Some(parse_system_cnf(&String::from_utf8_lossy(&cnf)));
+            if let Some(cnf) = img.root_file("SYSTEM.CNF") {
+                return Kind::Ps(parse_system_cnf(&String::from_utf8_lossy(&cnf)));
+            }
+            // os primeiros jogos de PS1 não têm SYSTEM.CNF: o console roda o PSX.EXE
+            if img.root_file("PSX.EXE").is_some() {
+                return Kind::Ps(Disc { ps2: false, serial: None });
+            }
+            if img.root_file("UMD_DATA.BIN").is_some() || img.root_file("PSP_GAME").is_some() {
+                return Kind::Other("PSP");
+            }
+            return Kind::NotGame;
         }
         r = Some(img.r);
     }
-    None
+    Kind::Unknown
+}
+
+/// `kind` de um arquivo no disco.
+pub fn kind_of(path: &Path) -> Kind {
+    open_regular(path).map(kind).unwrap_or(Kind::Unknown)
 }
 
 /// Abre só arquivos comuns: um FIFO ou dispositivo com nome de jogo travaria a busca para sempre.
@@ -132,11 +179,37 @@ pub fn cue_file(text: &str) -> Option<&str> {
 
 /// .cue: lê a primeira faixa (a de dados) indicada na linha FILE.
 pub fn read_cue(path: &Path) -> Option<Disc> {
+    match cue_kind(path) {
+        Kind::Ps(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// `kind` da faixa de dados de um .cue.
+pub fn cue_kind(path: &Path) -> Kind {
+    let Some(track) = cue_track(path) else { return Kind::Unknown };
+    kind_of(&track)
+}
+
+/// Caminho da primeira faixa (a de dados) que o .cue pede.
+pub fn cue_track(path: &Path) -> Option<std::path::PathBuf> {
     let mut text = String::new();
     // .cue de verdade tem poucos KB; limita para não ler um arquivo enorme renomeado
     open_regular(path)?.take(64 * 1024).read_to_string(&mut text).ok()?;
-    let name = cue_file(&text)?;
-    from_image(open_regular(&path.parent()?.join(name))?)
+    Some(path.parent()?.join(cue_file(&text)?))
+}
+
+/// Todas as faixas (linhas FILE) de um .cue, para não listar cada .bin como outro jogo.
+pub fn cue_files(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in text.lines().map(str::trim) {
+        if l.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("FILE ")) {
+            if let Some(name) = cue_file(l) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 pub fn read_chd(path: &Path) -> Option<Disc> {
@@ -251,13 +324,19 @@ pub(crate) mod tests {
 
     /// ISO 9660 mínima: PVD no setor 16, raiz no 18 com um SYSTEM.CNF no 19.
     pub(crate) fn iso(cnf: &str, sector: usize, offset: usize) -> Vec<u8> {
+        iso_with("SYSTEM.CNF", cnf, sector, offset)
+    }
+
+    /// Imagem ISO 9660 mínima com um único arquivo `file` na raiz.
+    pub(crate) fn iso_with(file: &str, cnf: &str, sector: usize, offset: usize) -> Vec<u8> {
+        let name = format!("{file};1");
+        let name = name.as_bytes();
         let mut data = vec![[0u8; 2048]; 20];
         data[16][..6].copy_from_slice(b"\x01CD001");
         let root = &mut data[16][156..190];
         root[0] = 34;
         root[2..6].copy_from_slice(&18u32.to_le_bytes());
         root[10..14].copy_from_slice(&2048u32.to_le_bytes());
-        let name = b"SYSTEM.CNF;1";
         let rec_len = 33 + name.len() + 1;
         let rec = &mut data[18][..rec_len];
         rec[0] = rec_len as u8;
