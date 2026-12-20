@@ -495,6 +495,20 @@ quê (`sniff.rs`, `examine`, `scan_report`).
   gilrs de lá só recebe o controle com janela em foco. Por isso, no Windows, só controles do
   tipo Xbox; o botão central também pode estar com a Xbox Game Bar.
 
+## Abrir sem esperar o macOS
+
+- **A busca nas pastas roda depois de a interface abrir** (`Hub::load` não procura mais;
+  `main` procura numa thread depois de subir o servidor). Ler uma pasta protegida, como
+  Downloads, faz o macOS perguntar se pode, e até a resposta o `opendir` fica parado: antes o
+  hub inteiro esperava, o app desistia em 15 s e o aviso de erro cobria a pergunta. Enquanto a
+  primeira busca roda, `scanning` faz a tela inicial dizer "Procurando seus jogos" em vez de
+  "Vamos montar sua biblioteca".
+- **Assinatura pelo nome** (`scripts/macos-sign.sh`): continua local (ad hoc, sem certificado
+  da Apple), mas com o requisito `identifier "dev.arkan.app"`. A assinatura ad hoc comum muda a
+  cada build, e o macOS tratava cada versão como outro app, perguntando de novo pela pasta
+  Downloads. Os programas ao lado (`arkan-hub`, `arkan-run`, `arkan-watch`) ganham o nome
+  `dev.arkan.<programa>`. Um certificado próprio seria mais forte, mas exigiria marcá-lo como
+  confiável no sistema (com a senha da conta) em cada Mac.
 ## Bateria do GameSir no modo Switch
 
 O GameSir no modo Switch ligado por USB (o receptor 2.4G, que aparece como "Pro Controller" da
