@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, tilde, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video, type PadPower, type FreeList, type FreeGame } from './lib/api'
+  import { api, thumb, tilde, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video, type PadPower, type FreeList, type FreeGame } from './lib/api'
+  import { fade } from 'svelte/transition'
   import { placeholder } from './lib/placeholder'
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
@@ -9,6 +10,7 @@
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
   import { watchMarquee } from './lib/marquee'
   import Boot from './lib/Boot.svelte'
+  import Slider from './lib/Slider.svelte'
   import { trivia } from './lib/trivia'
   import FolderBrowser from './lib/FolderBrowser.svelte'
   import { glow } from './lib/smoothbg'
@@ -126,8 +128,6 @@
   // volume do computador (o da barra do sistema), para mexer na música sem levantar.
   // undefined: ainda não leu; null: o sistema não deixa mudar (o controle some)
   let sysVol = $state<number | null | undefined>(undefined)
-  let sysBusy = false
-  let sysWant: number | null = null
   async function loadSysVol() {
     try {
       sysVol = (await api.sysVolume()).pct
@@ -135,27 +135,34 @@
       sysVol = null
     }
   }
-  /** Passos de 5 em 5, como no menu do jogo; um pedido de cada vez, sempre o mais recente. */
-  async function stepSysVol(up: boolean) {
-    if (sysVol == null) return
-    const v = Math.max(0, Math.min(100, up ? Math.floor(sysVol / 5 + 1) * 5 : Math.ceil(sysVol / 5) * 5 - 5))
-    if (v === sysVol) return
+  /** Manda só o valor mais recente, um pedido de cada vez: arrastar a barra não enfileira
+   *  dezenas de mudanças. */
+  function latestOnly(send: (v: number) => Promise<unknown>) {
+    let busy = false
+    let want: number | null = null
+    return async (v: number) => {
+      want = v
+      if (busy) return
+      busy = true
+      try {
+        while (want !== null) {
+          const w: number = want
+          want = null
+          await send(w)
+        }
+      } catch (e) {
+        say((e as Error).message, true)
+      } finally {
+        busy = false
+      }
+    }
+  }
+  const sendSysVol = latestOnly((v) => api.setSysVolume(v))
+  function setSysVol(v: number) {
+    if (sysVol == null || v === sysVol) return
     snd('move')
     sysVol = v
-    sysWant = v
-    if (sysBusy) return
-    sysBusy = true
-    try {
-      while (sysWant !== null) {
-        const w: number = sysWant
-        sysWant = null
-        await api.setSysVolume(w)
-      }
-    } catch (e) {
-      say((e as Error).message, true)
-    } finally {
-      sysBusy = false
-    }
+    void sendSysVol(v)
   }
   function closeQ() {
     snd('back')
@@ -192,7 +199,13 @@
   function saverTick() {
     const min = st?.video.screensaver_min ?? 0
     if (saver) {
-      saver = pickSaver(saver)
+      // a cena seguinte só entra depois de carregada: a troca é uma mistura, sem passar pelo preto
+      const next = pickSaver(saver)
+      const img = new Image()
+      img.onload = img.onerror = () => {
+        if (saver) saver = next
+      }
+      img.src = thumb(next, 'Named_Snaps')
       return
     }
     if (!min || st?.playing || osk || boot !== 'off' || capturing || !games.length || hidden) return
@@ -208,10 +221,18 @@
 
   // tela "ajustes"
   const SAVER_STEPS = [5, 10, 30, 0]
-  function stepVolume(d: number) {
-    const v = Math.max(0, Math.min(100, Math.round(((st?.video.game_volume ?? 100) + d) / 10) * 10))
+  // volume dos jogos: a barra mostra o valor novo na hora; o hub grava o mais recente
+  let gameVolLocal = $state<number | null>(null)
+  const gameVol = $derived(gameVolLocal ?? st?.video.game_volume ?? 100)
+  const sendGameVol = latestOnly(async (v) => {
+    apply(await api.setVideo({ game_volume: v }))
+    if (gameVolLocal === v) gameVolLocal = null
+  })
+  function setGameVol(v: number) {
+    if (v === gameVol) return
     snd('move')
-    void setVideo({ game_volume: v })
+    gameVolLocal = v
+    void sendGameVol(v)
   }
   $effect(() => {
     if (cat === 'Som' && top === 'set') void loadSysVol()
@@ -297,6 +318,14 @@
   let skippedSeq: number | null = null
   // cada ação que troca o estado incrementa: uma consulta que começou antes é descartada
   let gen = 0
+
+  // no Mac, a primeira vez que o controle é usado: avisa que o botão central também abre o app
+  // Jogos do sistema, e onde desligar (Ajustes › Controles explica e abre o lugar certo)
+  $effect(() => {
+    if (!isMac || !usingPad || localStorage.getItem('arkan.aviso-home')) return
+    localStorage.setItem('arkan.aviso-home', '1')
+    say('Se o botão central abrir o app Jogos do Mac, veja como desligar em Ajustes › Controles')
+  })
 
   function say(msg: string, err = false) {
     const id = Date.now()
@@ -797,6 +826,11 @@
     const els = [...r0.querySelectorAll<HTMLElement>('[data-f]')].filter(visible)
     const a = document.activeElement as HTMLElement
     if (!els.includes(a)) return refocus()
+    // barra de volume focada: ◀ ▶ mudam o valor, não o foco
+    if ((dir === 'l' || dir === 'r') && a.dataset.slider != null) {
+      a.dispatchEvent(new CustomEvent('slide', { detail: dir === 'r' ? 1 : -1 }))
+      return
+    }
     const r = a.getBoundingClientRect(),
       cx = r.left + r.width / 2,
       cy = r.top + r.height / 2
@@ -988,7 +1022,7 @@
     tickClock()
     const ci = setInterval(tickClock, 10000)
     addEventListener('focus', refresh)
-    const saverIv = setInterval(saverTick, 9000)
+    const saverIv = setInterval(saverTick, 12000)
     const onPointer = () => {
       cursorOff = false
       touched()
@@ -1059,11 +1093,7 @@
 {/snippet}
 
 {#snippet sysVolCtl()}
-  <span class="volc">
-    <button class="vb" data-f aria-label="Diminuir o volume do computador" class:dim={(sysVol ?? 0) <= 0} onclick={() => stepSysVol(false)}>−</button>
-    <span class="val">{sysVol === 0 ? 'mudo' : `${sysVol}%`}</span>
-    <button class="vb" data-f aria-label="Aumentar o volume do computador" class:dim={(sysVol ?? 0) >= 100} onclick={() => stepSysVol(true)}>+</button>
-  </span>
+  <Slider value={sysVol ?? 0} step={5} label="Volume do computador" compact={qmenu !== null} onchange={setSysVol} />
 {/snippet}
 
 {#snippet hintbar()}
@@ -1688,11 +1718,7 @@
             <!-- volume só dos jogos: dá para jogar baixinho com música tocando em outro programa -->
             <div class="opt vol">
               <div><b>Volume dos jogos</b>só o som do jogo; o do computador fica como está · também no menu do jogo</div>
-              <span class="volc">
-                <button class="vb" data-f aria-label="Diminuir o volume" class:dim={(st?.video.game_volume ?? 100) <= 0} onclick={() => stepVolume(-10)}>−</button>
-                <span class="val">{st?.video.game_volume === 0 ? 'mudo' : `${st?.video.game_volume ?? 100}%`}</span>
-                <button class="vb" data-f aria-label="Aumentar o volume" class:dim={(st?.video.game_volume ?? 100) >= 100} onclick={() => stepVolume(10)}>+</button>
-              </span>
+              <Slider value={gameVol} step={10} label="Volume dos jogos" onchange={setGameVol} />
             </div>
             {#if sysVol != null}
               <div class="opt vol">
@@ -1717,6 +1743,13 @@
             <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O modo hardcore ainda não está disponível no Arkan.</p>
           {:else if cat === 'Controles'}
             <h2>Controles</h2>
+            {#if isMac}
+              <!-- o macOS abre o app Jogos com o botão central (⌂), por cima do Arkan e do jogo -->
+              <button class="opt" style="margin-bottom:14px" data-f onclick={() => api.padSettings().catch((e) => say((e as Error).message, true))}>
+                <div><b>O botão central abre o app Jogos do Mac?</b>o macOS usa esse botão para ele mesmo, por cima do Arkan e do jogo. Nos ajustes que vão abrir, escolha o controle e, em Atalhos do Controle, desligue “Ativar os atalhos do controle”</div>
+                <span class="val">abrir ajustes</span>
+              </button>
+            {/if}
             {#if st}
               <Controls controls={st.controls} {usingPad} bind:capturing onsave={(c) => act(() => api.setControls(c))} onreset={() => act(() => api.setControls({ reset: true }))} />
             {/if}
@@ -1798,20 +1831,25 @@
     {/if}
 
     {#if saver}
-      <!-- proteção de tela: um jogo da biblioteca por vez, devagar -->
-      {#key saver.id}
-        <div class="saver" onclick={() => touched()} aria-hidden="true">
-          <div class="sv"><Cover game={saver} kind="Named_Snaps" fit="fill" w={1280} h={720} /></div>
-          <div class="svt">
+      <!-- proteção de tela: um jogo da biblioteca por vez, a cena desfocada e andando devagar;
+           na troca, a nova se mistura com a anterior -->
+      <div class="saver" onclick={() => touched()} aria-hidden="true">
+        {#key saver.id}
+          <div class="svl" transition:fade={{ duration: 2400 }}>
+            <div class="sv"><Cover game={saver} kind="Named_Snaps" fit="fill" w={1280} h={720} /></div>
+          </div>
+        {/key}
+        {#key saver.id}
+          <div class="svt" in:fade={{ duration: 1600, delay: 900 }} out:fade={{ duration: 700 }}>
             <small>{saver.console}</small>
             <h2>{saver.title}</h2>
             <p>{saver.seconds ? `${fmtPlay(saver.seconds)} jogados · ` : ''}aperte qualquer botão</p>
           </div>
-          <!-- a curiosidade do dia também passa na proteção de tela -->
-          <div class="svq"><small>{today.kicker}</small>{today.text}</div>
-          <div class="svc">{clock}</div>
-        </div>
-      {/key}
+        {/key}
+        <!-- a curiosidade do dia também passa na proteção de tela -->
+        <div class="svq"><small>{today.kicker}</small>{today.text}</div>
+        <div class="svc">{clock}</div>
+      </div>
     {/if}
 
     {#if boot === 'on'}

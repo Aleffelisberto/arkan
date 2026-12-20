@@ -306,7 +306,6 @@ svg{display:block}
 .qi.off{color:#ff8a8a}
 .qi.off:focus{background:#ff8a8a;color:#000}
 .qvol{cursor:default}
-.qvol .volc .val{font-size:14px;color:var(--fg)}
 .qsep{height:1px;background:var(--line);margin:10px 14px}
 .qkeys{overflow-y:auto;scrollbar-width:none;margin:0 10px 12px}
 .qkeys h3{font:500 11px Figtree;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:6px 0 10px}
@@ -317,10 +316,14 @@ svg{display:block}
 
 /* proteção de tela */
 .saver{position:absolute;inset:0;z-index:35;background:#000;animation:bgin 1.2s ease both;overflow:hidden}
-.sv{position:absolute;inset:-30px;filter:brightness(.62) saturate(1.1);animation:kb 9.5s linear both}
-@keyframes kb{from{transform:scale(1.02) translate(0,0)}to{transform:scale(1.12) translate(-24px,-10px)}}
-.saver::after{content:'';position:absolute;inset:0;background:linear-gradient(transparent 45%,rgba(0,0,0,.85))}
-.svt{position:absolute;left:96px;bottom:84px;z-index:2;max-width:760px;animation:bgin 1.6s ease .4s both}
+/* cada cena: desfocada (a captura é pequena; nítida e ampliada, parecia a tela do jogo parada) e
+   andando devagar o tempo todo, inclusive enquanto se mistura com a próxima */
+.svl{position:absolute;inset:0}
+.sv{position:absolute;inset:-60px;animation:kb 16s linear both;will-change:transform}
+.sv img{filter:blur(22px) brightness(.55) saturate(1.25)}
+@keyframes kb{from{transform:scale(1.08) translate(18px,8px)}to{transform:scale(1.2) translate(-22px,-12px)}}
+.saver::after{content:'';position:absolute;inset:0;z-index:1;background:radial-gradient(ellipse at 50% 40%,transparent 30%,rgba(0,0,0,.45)),linear-gradient(transparent 45%,rgba(0,0,0,.85))}
+.svt{position:absolute;left:96px;bottom:84px;z-index:2;max-width:760px}
 .svt small{font:500 12px 'Geist Mono';color:var(--dim);letter-spacing:.08em}
 .svt h2{font:500 38px/1.1 Figtree;letter-spacing:-.02em;margin:8px 0 10px;text-shadow:0 2px 16px rgba(0,0,0,.6)}
 .svt p{color:var(--dim);font-size:14px}
@@ -356,11 +359,6 @@ svg{display:block}
 .pads .bat.pad svg.pg{width:18px;height:12px}
 /* volume dos jogos: − valor + (os dois botões focáveis, ◀ ▶ andam entre eles) */
 .opt.vol{cursor:default}
-.volc{display:flex;align-items:center;gap:10px;flex-shrink:0}
-.volc .val{min-width:44px;text-align:center}
-.vb{width:34px;height:34px;border-radius:50%;font:500 18px Figtree;color:var(--fg);background:rgba(255,255,255,.08);display:grid;place-items:center;transition:transform .15s,background .15s}
-.vb:focus,.vb:hover{background:#fff;color:#000;transform:scale(1.08);outline:none}
-.vb.dim{opacity:.35}
 /* descobrir: curiosidade do dia (com a cor do console) e jogos livres */
 .disc{position:absolute;left:96px;right:96px;top:160px;bottom:90px;display:flex;flex-direction:column;gap:28px;overflow-y:auto;scrollbar-width:none;padding:6px}
 .trivia{text-align:left;max-width:860px;padding:26px 30px;border-radius:20px;background:linear-gradient(120deg,color-mix(in srgb,var(--c) 16%,transparent),rgba(255,255,255,.03));box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);transition:transform .2s var(--ease),box-shadow .2s}

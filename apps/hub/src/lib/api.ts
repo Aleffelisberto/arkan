@@ -279,6 +279,7 @@ export const api = {
   sysVolume: () => call<{ pct: number | null }>('/api/sysvol'),
   setSysVolume: (pct: number) => call<{ pct: number | null }>('/api/sysvol', { pct }),
   getFree: (id: string) => call<{ ok: boolean }>('/api/free', { id }),
+  padSettings: () => call<{ ok: boolean }>('/api/pad-settings', {}),
   power: (action: 'sleep') => call<{ ok: boolean }>('/api/power', { action }),
   pickFolder: () => call<{ path: string | null }>('/api/pick', {}),
   suggest: () => call<Suggestion[]>('/api/suggest'),

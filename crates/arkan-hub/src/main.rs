@@ -1133,6 +1133,15 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
                 _ => err("volume inválido"),
             }
         }
+        // macOS: abre "Controles de Videogame" nos Ajustes do Sistema, onde fica o atalho do
+        // botão central que abre o app Jogos por cima do Arkan
+        (Method::Post, "/api/pad-settings") => {
+            if open_pad_settings() {
+                json(serde_json::json!({"ok": true}), 200)
+            } else {
+                err("não deu para abrir os ajustes de controles")
+            }
+        }
         (Method::Get, "/api/free") => {
             let (data, lib): (PathBuf, Vec<(PathBuf, String)>) = {
                 let h = lock(hub);
@@ -1508,6 +1517,19 @@ fn open_ui(url: &str, data: &Path) {
     }
     let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
     let _ = Command::new(opener).arg(url).spawn();
+}
+
+/// Ajustes de controles do sistema. Só o macOS tem o atalho do botão central; nos outros, não há
+/// o que abrir.
+fn open_pad_settings() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg("x-apple.systempreferences:com.apple.Game-Controller-Settings.extension").spawn().is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// 128 bits aleatórios em hexadecimal (as chaves do `RandomState` vêm do sistema).

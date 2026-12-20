@@ -519,3 +519,35 @@ falso. O macOS (GameController) não vê esse controle, e a interface própria d
 (página 0xFF7A) não manda nada sem ser perguntada; perguntar exigiria o protocolo deles. O Pro
 Controller da Nintendo continua mostrando a carga. Por Bluetooth, a do GameSir também é lida, mas
 ainda não foi conferido se ele manda a carga verdadeira por lá.
+
+## Volume em barra
+
+Os volumes (dos jogos e do computador, no hub e no menu do jogo) são só uma barra, sem − e +
+nem número ao lado. Com a barra focada, ◀ ▶ levam para trás ou para frente (a navegação
+espacial manda o passo para a barra em vez de trocar o foco); com o mouse, clicar ou arrastar.
+Os pedidos ao sistema saem um de cada vez, sempre com o último valor, para a barra não travar
+quando o controle é segurado.
+
+## Analógicos
+
+Medido no GameSir no modo Switch: a calibração de fábrica (centro 0x800, alcance 0x7FD para
+cada lado) bate com o que o controle manda (0 a 4095, parado exatamente no centro), e o alcance
+é redondo, igual em todas as direções (diagonal a cerca de 0,72 em cada eixo, como num
+analógico de verdade). A zona morta passou a ser redonda e reescalada: era eixo a eixo (0,08 no
+leitor do modo Switch e 0,12 no jogo), o que puxava as diagonais leves para a cruz e fazia o
+valor pular de 0 para 0,12. Agora conta a distância do centro e, fora da zona morta, o valor
+começa em zero e chega a 1 na borda, na mesma direção.
+
+## Proteção de tela desfocada
+
+As capturas de tela dos jogos são pequenas: ampliadas e nítidas, pareciam o jogo parado na tela
+inicial. Agora a cena fica desfocada e escura, como fundo, andando devagar o tempo todo, e cada
+jogo fica 12 segundos. A próxima cena só entra depois de carregada e se mistura com a anterior
+(2,4 s), sem passar pelo preto; o nome do jogo aparece depois que a cena entra.
+
+## Botão central no Mac
+
+O macOS (26) usa o botão central do controle para abrir o app Jogos, por cima do Arkan e do jogo.
+Não há como o Arkan impedir isso: o ajuste é do sistema, em Controles de Videogame › Atalhos do
+Controle. No Mac, Ajustes › Controles começa com um aviso que explica e abre esse lugar, e na
+primeira vez que o controle é usado aparece um lembrete. Nos outros sistemas, nada muda.
