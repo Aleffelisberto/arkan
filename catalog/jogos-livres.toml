@@ -1,0 +1,198 @@
+# Jogos livres: homebrew que os próprios autores distribuem de graça (veja
+# crates/arkan-hub/src/free.rs e docs/decisoes.md, seção Descobrir).
+#
+# Para entrar aqui: licença ou aviso do autor que permite baixar de graça, nada de
+# personagem ou marca de terceiros, e link DIRETO do autor (release do GitHub ou site dele;
+# página do itch.io não serve, precisa de JavaScript). O SHA-256 e o tamanho são do arquivo
+# baixado de verdade: se o autor trocar o arquivo, o Arkan recusa até a lista ser conferida.
+# file_in_zip: a ROM dentro do zip (vazio quando o link já é a ROM).
+
+# ---------- GBA ----------
+[[jogo]]
+id = "skyland"
+title = "Skyland"
+console = "gba"
+author = "Evan Bowman"
+year = 2022
+license = "MPL-2.0"
+page = "https://github.com/evanbowman/skyland-gba"
+url = "https://github.com/evanbowman/skyland-gba/releases/download/2022.1.7.0/Skyland.gba"
+sha256 = "516f185f206366f9d44ed2df0d8afb2bc0e2f7d3adc2a2ed6e686c6c3eb4ac90"
+size = 3041425
+desc = "Você comanda uma ilha voadora, constrói salas e enfrenta outras ilhas em batalhas de estratégia."
+
+[[jogo]]
+id = "blind-jump"
+title = "Blind Jump"
+console = "gba"
+author = "Evan Bowman"
+year = 2021
+license = "GPL (versão de GBA)"
+page = "https://github.com/evanbowman/blind-jump-portable"
+url = "https://github.com/evanbowman/blind-jump-portable/releases/download/2021.11.20.0/BlindJump.gba"
+sha256 = "597d11e93567f14f97ba4bc44bf41691b5e0fbac8dd169e6b559bb9086a1739d"
+size = 16565008
+desc = "Ação frenética em fases geradas na hora: atire, desvie e chegue ao teletransporte antes de morrer."
+
+[[jogo]]
+id = "ucity-advance"
+title = "µCity Advance"
+console = "gba"
+author = "Antonio Niño Díaz"
+year = 2026
+license = "GPL-3.0 (código), CC BY-NC-SA 4.0 (arte)"
+page = "https://github.com/AntonioND/ucity-advance"
+url = "https://github.com/AntonioND/ucity-advance/releases/download/v1.0.3/ucity-advance-v1.0.3.gba"
+sha256 = "069230a67939896c15cba86f0bffe31d12655597e2ac4cfed5b832e216b57bff"
+size = 1933560
+desc = "Monte e administre sua própria cidade, no estilo dos clássicos de construir cidades."
+
+[[jogo]]
+id = "beat-beast"
+title = "Beat Beast"
+console = "gba"
+author = "Rodrigo Alfonso"
+year = 2024
+license = "MIT (código), CC BY-NC 4.0 (músicas)"
+page = "https://github.com/afska/beat-beast"
+url = "https://github.com/afska/beat-beast/releases/download/v1.1.7/BeatBeast_jam.gba"
+sha256 = "2a4986bdf6bd65601f1ae08f471d0aafc3e23d57f594162f77f351a1150e43eb"
+size = 33506864
+desc = "Um jogo de tiro no ritmo da música: atire e desvie seguindo a batida."
+
+[[jogo]]
+id = "anguna"
+title = "Anguna"
+console = "gba"
+author = "Nathan Tolbert"
+year = 2008
+license = "grátis no site do autor"
+page = "https://www.bitethechili.com/anguna/"
+url = "https://www.bitethechili.com/anguna/anguna.zip"
+sha256 = "01a55ac89b0431d5a7e9fb93bc0f6b7fe84570a26eda000993afaf8015de536c"
+size = 732030
+file_in_zip = "anguna.gba"
+desc = "Aventura de ação vista de cima, com cinco masmorras, chefes e um mundo cheio de segredos."
+
+[[jogo]]
+id = "healz"
+title = "Healz"
+console = "gba"
+author = "jaswged"
+year = 2024
+license = "Apache-2.0"
+page = "https://github.com/jaswged/Healz_gba_jam"
+url = "https://github.com/jaswged/Healz_gba_jam/releases/download/v1.0/Healz_jam.gba"
+sha256 = "3c129997d50c2ece30f15303fa995944cadde23717c311bcb2e19e6d46eb83c4"
+size = 10800880
+desc = "Você é o curandeiro de um grupo de quatro heróis numa masmorra e precisa manter todo mundo vivo."
+
+# ---------- SNES ----------
+[[jogo]]
+id = "elevator-madness-dx"
+title = "Elevator Madness DX"
+console = "snes"
+author = "undisbeliever"
+year = 2016
+license = "MIT"
+page = "https://github.com/undisbeliever/elevator-madness-dx"
+url = "https://github.com/undisbeliever/elevator-madness-dx/releases/download/v1.03/Elevator.Madness.DX.v1.03.zip"
+sha256 = "aaba4a93cc4ed62436228f7c140b67d51cc22dc210c452d54cced191f590d56b"
+size = 20374
+file_in_zip = "Elevator Madness DX (v1.03)/Elevator Madness DX (v1.03).sfc"
+desc = "O elevador quebrou e você opera na mão, levando cada pessoa ao andar certo antes que comece briga."
+
+[[jogo]]
+id = "pipes"
+title = "Pipes"
+console = "snes"
+author = "undisbeliever"
+year = 2016
+license = "MIT"
+page = "https://github.com/undisbeliever/pipes"
+url = "https://github.com/undisbeliever/pipes/releases/download/v1.02/Pipes.v1.02.zip"
+sha256 = "af8f73313de08a298ae937a457c894598605880b3980ce08320a58f9666ef49e"
+size = 14063
+file_in_zip = "Pipes (v1.02)/Pipes (v1.02).sfc"
+desc = "Quebra-cabeça de ligar os canos do começo ao fim antes que a água chegue."
+
+[[jogo]]
+id = "space-rescue-squad"
+title = "Space Rescue Squad (demo)"
+console = "snes"
+author = "undisbeliever"
+year = 2025
+license = "zlib (código)"
+page = "https://github.com/undisbeliever/space-rescue-squad"
+url = "https://github.com/undisbeliever/space-rescue-squad/releases/download/game-jam-v1.1/Space.Rescue.Squad.Demo.v1.1.zip"
+sha256 = "5bcc8ec49e0686d04fab5576ed5485f4204ab4dbf2cc0367b892f528dfe1f436"
+size = 60765
+file_in_zip = "Space Rescue Squad Demo v1.1.sfc"
+desc = "Plataforma de resgate numa estação espacial: atordoe os monstros e salve os cientistas."
+
+[[jogo]]
+id = "castle-platformer"
+title = "Castle Platformer"
+console = "snes"
+author = "undisbeliever"
+year = 2016
+license = "MIT (jogo), CC0 (gráficos)"
+page = "https://github.com/undisbeliever/castle_platformer"
+url = "https://github.com/undisbeliever/castle_platformer/releases/download/v1.04/Castle.Platformer.v1.04.zip"
+sha256 = "e75da7af6f3a1bd10c21cf4324d0c4321271ce3b9ef3408b2dc2db9cb05f9159"
+size = 39237
+file_in_zip = "Castle Platformer (v1.04)/Castle Platformer (v1.04).sfc"
+desc = "Um joguinho de plataforma num castelo, curto, simples e direto."
+
+# ---------- N64 ----------
+[[jogo]]
+id = "styx"
+title = "Styx"
+console = "n64"
+author = "Team Ultrarare"
+year = 2022
+license = "MIT"
+page = "https://github.com/lambertjamesd/n64brew2022"
+url = "https://github.com/lambertjamesd/n64brew2022/releases/download/v1.0.0/styx.z64"
+sha256 = "ab7b901d61a7b7b85e8b5ce212e36b61b187b73369c6661d3595a00951f55313"
+size = 6767408
+desc = "Aventura sombria em 3D com visual de desenho animado, vencedora da N64brew Jam 2022."
+
+[[jogo]]
+id = "sblobber64"
+title = "Sblobber64"
+console = "n64"
+author = "vrgl117 games"
+year = 2020
+license = "MIT"
+page = "https://github.com/vrgl117-games/sblobber64"
+url = "https://github.com/vrgl117-games/sblobber64/releases/download/n64brew-jam-1/sblobber64.z64"
+sha256 = "9ca33f811658b79d2a94fab3790fee955a389eb8c16c8bab2bed7cceb4df90c5"
+size = 5819136
+desc = "Quebra-cabeça com uma gosma que cresce e encolhe para passar pelas fases."
+
+[[jogo]]
+id = "n64brew-gamejam-2024"
+title = "N64brew Game Jam 2024"
+console = "n64"
+author = "Comunidade N64brew"
+year = 2024
+license = "MIT"
+page = "https://github.com/n64brew/N64brew-GameJam2024"
+url = "https://github.com/n64brew/N64brew-GameJam2024/releases/download/1.2.1/gamejam2024.z64"
+sha256 = "6856206289fbfc9a79cae73c19f51fec9e383de550e058556e26dead925cfae1"
+size = 11943936
+desc = "Uma coleção de minigames para até quatro pessoas jogarem juntas no sofá."
+
+[[jogo]]
+id = "junkrunner-64"
+title = "Junk Runner 64"
+console = "n64"
+author = "James Lambert e equipe"
+year = 2025
+license = "MIT"
+page = "https://github.com/lambertjamesd/n64brew2025"
+url = "https://github.com/lambertjamesd/n64brew2025/releases/download/v3.2.1/junkrunner64-3.2.1.z64"
+sha256 = "e6b72eb15be68896328f6ae6a9c31aea36e9208ecb1db3986e809d310ccb1114"
+size = 39976960
+desc = "Um mundo aberto enorme no N64 para explorar à vontade, sem telas de carregamento."

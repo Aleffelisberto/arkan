@@ -655,7 +655,11 @@ impl App {
         };
         let av = core.av();
         Self {
-            audio: audio::Audio::new(av.timing.sample_rate),
+            audio: {
+                let mut a = audio::Audio::new(av.timing.sample_rate);
+                a.set_volume(video.game_volume);
+                a
+            },
             input: input::Input::new(mode, &arkan_library::controls::Controls::load(&data)),
             frame_dt: Duration::from_secs_f64(1.0 / av.timing.fps.max(1.0)),
             next_frame: Instant::now(),
@@ -1054,6 +1058,14 @@ impl App {
         items.extend([
             Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true, note: None },
             Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true, note: None },
+            Item {
+                action: Action::Volume,
+                label: "Volume do jogo",
+                value: volume_label(self.video.game_volume),
+                enabled: true,
+                // só o do jogo: o do computador (e a música de outro programa) fica como está
+                note: None,
+            },
         ]);
         if self.is_3d {
             items.push(Item {
@@ -1259,6 +1271,11 @@ impl App {
                 self.save_video();
                 self.dirty = true;
             }
+            // A (ou Enter) sobe de 10 em 10 e dá a volta; ◀ ▶ sobem e descem (menu_nav)
+            Action::Volume => {
+                let v = self.video.game_volume;
+                self.set_volume(if v >= 100 { 0 } else { v / 10 * 10 + 10 });
+            }
             Action::Rumble => {
                 self.video.rumble = !self.video.rumble;
                 self.save_video();
@@ -1391,9 +1408,26 @@ impl App {
                 let a = self.items()[self.menu.sel].action;
                 self.act(a, el);
             }
+            Nav::Left | Nav::Right => {
+                if self.items()[self.menu.sel].action == Action::Volume {
+                    let v = self.video.game_volume as i32 + if n == Nav::Right { 10 } else { -10 };
+                    self.set_volume((v.clamp(0, 100) / 10 * 10) as u8);
+                }
+            }
             Nav::Back | Nav::Menu => self.close_menu(),
             _ => {}
         }
+    }
+
+    /// Muda o volume do jogo na hora e guarda para os próximos.
+    fn set_volume(&mut self, v: u8) {
+        if v == self.video.game_volume {
+            return;
+        }
+        self.video.game_volume = v;
+        self.audio.set_volume(v);
+        self.save_video();
+        self.dirty = true;
     }
 
     fn save_state(&mut self) {
@@ -1582,6 +1616,7 @@ impl App {
             eprintln!("timing novo: {:.3} fps, {:.0} Hz", t.fps, t.sample_rate);
             self.frame_dt = Duration::from_secs_f64(1.0 / t.fps.max(1.0));
             self.audio = audio::Audio::new(t.sample_rate);
+            self.audio.set_volume(self.video.game_volume);
         }
         self.core.drain_audio(&mut self.audio_buf);
         self.audio.push(&self.audio_buf);
@@ -1696,6 +1731,8 @@ impl ApplicationHandler for App {
                     let nav = match code {
                         KeyCode::ArrowUp => Some(Nav::Up),
                         KeyCode::ArrowDown => Some(Nav::Down),
+                        KeyCode::ArrowLeft => Some(Nav::Left),
+                        KeyCode::ArrowRight => Some(Nav::Right),
                         KeyCode::Enter | KeyCode::Space | KeyCode::KeyX if !repeat => Some(Nav::Ok),
                         KeyCode::Backspace | KeyCode::KeyZ if !repeat => Some(Nav::Back),
                         _ => None,
@@ -1928,4 +1965,9 @@ fn ago(d: Duration) -> String {
         86400..=172799 => "ontem".into(),
         _ => format!("há {} dias", s / 86400),
     }
+}
+
+/// "‹ 70% ›" ("mudo" no zero): as setas dizem que ◀ ▶ mudam o valor.
+fn volume_label(v: u8) -> String {
+    if v == 0 { "‹ mudo ›".into() } else { format!("‹ {v}% ›") }
 }

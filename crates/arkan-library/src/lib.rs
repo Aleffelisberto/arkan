@@ -790,6 +790,9 @@ pub struct Video {
     pub screensaver_min: u32,
     /// Abertura curta (logo e som) ao abrir o Arkan.
     pub boot_intro: bool,
+    /// Volume dos jogos, de 0 a 100, separado do volume do computador: dá para jogar baixinho
+    /// com música tocando em outro programa.
+    pub game_volume: u8,
 }
 
 impl Default for Video {
@@ -813,6 +816,7 @@ impl Default for Video {
             hub_fullscreen: true,
             screensaver_min: 5,
             boot_intro: true,
+            game_volume: 100,
         }
     }
 }

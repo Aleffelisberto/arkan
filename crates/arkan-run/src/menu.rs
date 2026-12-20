@@ -26,6 +26,8 @@ pub enum Action {
     Ps2Intro,
     /// liga/desliga a vibração do controle
     Rumble,
+    /// volume só do jogo (◀ ▶ ou A)
+    Volume,
     /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
     Resolution,
     /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)

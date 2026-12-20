@@ -157,6 +157,8 @@ export interface Video {
   screensaver_min: number
   /** abertura com logo e som ao abrir o Arkan */
   boot_intro: boolean
+  /** volume dos jogos, 0 a 100 (separado do volume do computador) */
+  game_volume: number
 }
 
 export type PostFx = 'off' | 'aa' | 'aacolor'
@@ -265,6 +267,8 @@ export const api = {
   state: () => call<State>('/api/state'),
   achievements: () => call<Achievements>('/api/achievements'),
   browse: (path: string) => call<Browse>(`/api/browse?path=${encodeURIComponent(path)}`),
+  free: () => call<FreeList>('/api/free'),
+  getFree: (id: string) => call<{ ok: boolean }>('/api/free', { id }),
   power: (action: 'sleep') => call<{ ok: boolean }>('/api/power', { action }),
   pickFolder: () => call<{ path: string | null }>('/api/pick', {}),
   suggest: () => call<Suggestion[]>('/api/suggest'),
@@ -323,3 +327,27 @@ export type PadPower = { name: string; pct: number | null; plugged: boolean }
 
 /** Caminho com a pasta pessoal trocada por "~" (Mac, Linux e Windows), para caber na tela. */
 export const tilde = (p: string) => p.replace(/^(\/(Users|home)\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, '~')
+
+/** Jogo livre (homebrew distribuído de graça pelo autor), do catálogo do Arkan. */
+export interface FreeGame {
+  id: string
+  title: string
+  console: Console
+  author: string
+  year: number
+  license: string
+  page: string
+  size: number
+  desc: string
+  installed: boolean
+  /** id na biblioteca, quando já está nela */
+  game_id: string | null
+  /** 0 a 1 enquanto baixa */
+  progress: number | null
+  error: string | null
+}
+export interface FreeList {
+  online: boolean
+  games: FreeGame[]
+}
+
