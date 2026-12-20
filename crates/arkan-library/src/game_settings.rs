@@ -62,9 +62,21 @@ impl GameSettings {
 ///   GPU centenas de vezes por quadro no MoltenVK (macOS) e caem para ~40 fps; desligada, o
 ///   quadro sai idêntico pixel a pixel nas cenas medidas. A opção só existe no core compilado
 ///   por `scripts/build-ps2-core.sh`; o do buildbot a ignora.
+/// - Prince of Persia: The Sands of Time: renderizador por software, em 1× e com 6 threads.
+///   No renderizador Vulkan, na hora de jogar a tela sai com 40% de blocos embaralhados e o
+///   resto rosa (as cenas de vídeo saem certas); acontece também no core do buildbot e nenhum
+///   ajuste de hardware do core resolve. Por software a imagem sai certa: em 1× com 6 threads
+///   roda a 60 fps no M1, em 2× cai para ~20 fps — por isso a resolução fica presa em 1×.
 pub fn builtin_options(stem: &str) -> &'static [(&'static str, &'static str)] {
-    if stem.to_lowercase().starts_with("god of war") {
+    let s = stem.to_lowercase();
+    if s.starts_with("god of war") {
         &[("pcsx2_autoflush_runs", "disabled")]
+    } else if s.starts_with("prince of persia") && s.contains("sands of time") {
+        &[
+            ("pcsx2_renderer", "Software (SW)"),
+            ("pcsx2_upscale_multiplier", "1x (Native)"),
+            ("pcsx2_sw_renderer_threads", "6"),
+        ]
     } else {
         &[]
     }
@@ -143,5 +155,7 @@ mod tests {
     fn builtin_only_for_listed_games() {
         assert_eq!(builtin_options("God of War II (USA)"), &[("pcsx2_autoflush_runs", "disabled")]);
         assert!(builtin_options("Shadow of the Colossus (USA)").is_empty());
+        assert_eq!(builtin_options("Prince of Persia - The Sands of Time")[0], ("pcsx2_renderer", "Software (SW)"));
+        assert!(builtin_options("Prince of Persia - Warrior Within (USA)").is_empty());
     }
 }
