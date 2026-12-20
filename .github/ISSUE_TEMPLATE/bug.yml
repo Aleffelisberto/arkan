@@ -38,7 +38,7 @@ body:
     attributes:
       label: Versão do sistema e do Arkan
       description: A do Arkan aparece em Ajustes › Sobre. Compilou do código? Diga o commit.
-      placeholder: macOS 26.5, Arkan 0.2.6
+      placeholder: macOS 26.5, Arkan 0.1.0
     validations:
       required: true
   - type: input
