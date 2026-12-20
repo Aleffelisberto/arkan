@@ -238,7 +238,7 @@ fn archive_names(path: &Path) -> Vec<String> {
         "zip" => File::open(path)
             .ok()
             .and_then(|f| zip::ZipArchive::new(f).ok())
-            .map(|z| z.file_names().map(String::from).collect())
+            .map(|z| z.file_names().map(name_of).collect())
             .unwrap_or_default(),
         "7z" => sevenz::names(path),
         _ => Vec::new(),
@@ -327,7 +327,7 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
         let mut z = zip::ZipArchive::new(File::open(path)?)?;
         for i in 0..z.len() {
             let f = z.by_index_raw(i)?;
-            let inner = f.name().to_string();
+            let inner = name_of(f.name());
             let Some(console) = Console::from_ext(&ext_of_name(&inner)) else { continue };
             let size = f.size();
             drop(f);
@@ -424,6 +424,12 @@ pub fn disc_serial(path: &Path) -> Option<String> {
 /// a PS1 e PS2, então espia o SYSTEM.CNF lendo só o começo da entrada (sem extrair).
 /// PS1: o id é o CRC32 da maior faixa, que o zip já guarda no cabeçalho e é o mesmo das
 /// DATs do Redump. PS2: o código do jogo, como nos discos soltos; sem ele, o mesmo CRC.
+/// Nome de um arquivo dentro do zip. Desde a zip 9, ler o nome pode falhar (nome que não é
+/// texto válido): aí volta vazio, e quem chama já pula nomes vazios ou sem extensão conhecida.
+fn name_of(n: zip::result::ZipResult<std::borrow::Cow<'_, str>>) -> String {
+    n.map(|n| n.into_owned()).unwrap_or_default()
+}
+
 fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &str, console: Console) -> Result<Option<Game>> {
     let (mut total, mut best) = (0u64, (0u64, 0u32));
     for i in 0..z.len() {
@@ -472,7 +478,7 @@ fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> d
             }
             let Some(want) = disc::cue_file(&text).map(base_name) else { return unknown };
             // o materialize achata as pastas do zip, então a faixa é achada pelo nome do arquivo
-            let Some(j) = (0..z.len()).find(|&j| z.by_index_raw(j).is_ok_and(|f| !f.is_dir() && base_name(f.name()) == want)) else {
+            let Some(j) = (0..z.len()).find(|&j| z.by_index_raw(j).is_ok_and(|f| !f.is_dir() && base_name(&name_of(f.name())) == want)) else {
                 return unknown;
             };
             match z.by_index(j) {
@@ -487,12 +493,12 @@ fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> d
 /// Dentro do zip, quando nada tem extensão de jogo: a maior entrada de extensão genérica
 /// (`.bin`, `.img`...), reconhecida pelo conteúdo. O `materialize` escolhe a mesma.
 fn zip_by_content(z: &mut zip::ZipArchive<File>, path: &Path) -> Result<Option<Game>> {
-    let Some(i) = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (f.name().to_string(), f.size(), f.is_dir())))) else {
+    let Some(i) = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (name_of(f.name()), f.size(), f.is_dir())))) else {
         return Ok(None);
     };
     let (inner, size) = {
         let f = z.by_index_raw(i)?;
-        (f.name().to_string(), f.size())
+        (name_of(f.name()), f.size())
     };
     let mut head = Vec::new();
     z.by_index(i)?.take(sniff::HEAD as u64).read_to_end(&mut head)?;
@@ -610,7 +616,7 @@ pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
     let mut z = zip::ZipArchive::new(File::open(path)?)?;
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
-        let Some(base) = safe_base(f.name()) else { continue };
+        let Some(base) = safe_base(&name_of(f.name())) else { continue };
         let (size, crc) = (f.size(), f.crc32());
         drop(f);
         match Console::from_ext(&ext_of_name(&base)) {
@@ -631,11 +637,11 @@ pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
         return Ok(out);
     }
     // nada com extensão de jogo: a mesma entrada genérica que o `identify` reconheceu
-    let i = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (f.name().to_string(), f.size(), f.is_dir()))))
+    let i = largest_ambiguous((0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| (name_of(f.name()), f.size(), f.is_dir()))))
         .ok_or_else(|| Error::EmptyArchive(path.to_path_buf()))?;
     let (base, size, crc) = {
         let f = z.by_index_raw(i)?;
-        (safe_base(f.name()).ok_or_else(|| Error::EmptyArchive(path.to_path_buf()))?, f.size(), f.crc32())
+        (safe_base(&name_of(f.name())).ok_or_else(|| Error::EmptyArchive(path.to_path_buf()))?, f.size(), f.crc32())
     };
     let dir = cache_dir.join(format!("{crc:08x}"));
     let out = dir.join(&base);
@@ -1285,7 +1291,7 @@ fn extract_all(z: &mut zip::ZipArchive<File>, cache_dir: &Path, main: &str) -> R
     let mut key = crc32fast::Hasher::new();
     for i in 0..z.len() {
         let f = z.by_index_raw(i)?;
-        key.update(f.name().as_bytes());
+        key.update(name_of(f.name()).as_bytes());
         key.update(&f.crc32().to_le_bytes());
         key.update(&f.size().to_le_bytes());
     }
@@ -1297,7 +1303,7 @@ fn extract_all(z: &mut zip::ZipArchive<File>, cache_dir: &Path, main: &str) -> R
             continue;
         }
         // achata as pastas internas: o .cue referencia as faixas pelo nome
-        let Some(base) = safe_base(f.name()) else { continue };
+        let Some(base) = safe_base(&name_of(f.name())) else { continue };
         let out = dir.join(&base);
         if out.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size()) {
             continue;

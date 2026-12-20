@@ -569,3 +569,19 @@ versão pronta para baixar é o `.dmg` para Mac com Apple Silicon; Linux e Windo
 código (README) e ganham download pronto depois do beta. As Releases levam "(beta)" no título e
 um aviso nas notas, mas não são marcadas como "pré-lançamento" no GitHub: assim o link
 `releases/latest` do README continua apontando para a versão mais nova.
+
+## Aviso do arkan-watch no Mac
+
+O hub registra o `arkan-watch` para abrir junto com o sistema toda vez que abre. O registro
+(LaunchAgent) era regravado sempre, mesmo igual, e o macOS tratava cada regravação como item
+novo: aparecia "arkan-watch pode rodar em segundo plano" ao abrir o Arkan e no login seguinte,
+por cima do jogo. Agora ele só é gravado quando muda (outra pasta de dados, outra porta, app em
+outro lugar). Depois de instalar uma versão nova o aviso ainda pode aparecer uma vez: o
+programa mudou e o macOS confere de novo.
+
+## Biblioteca zip 9
+
+A `zip` 2 tinha falhas de segurança (arquivo zip preparado podia sobrescrever arquivos ou
+esgotar a memória ao extrair). O Arkan abre zips de jogos e dos downloads do Descobrir, então
+subiu para a 9.0.5 ou mais nova. Nela, ler o nome de um arquivo dentro do zip pode falhar
+(nome que não é texto válido); esses arquivos são ignorados, como os de extensão desconhecida.
