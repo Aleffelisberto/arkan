@@ -1,7 +1,7 @@
-//! arkan-run: prova de conceito do runtime de jogo do Arkan.
+//! arkan-run: o runtime de jogo do Arkan.
 //!
 //! Roda um core libretro numa janela nativa, sem webview: é a peça que o hub
-//! (Tauri) vai abrir quando o usuário apertar "Jogar".
+//! abre quando o usuário aperta "Jogar".
 
 mod audio;
 use arkan_library::battery;

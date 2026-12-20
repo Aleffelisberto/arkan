@@ -69,9 +69,11 @@ baixados sozinhos no primeiro jogo de cada console.
 **PS1 e PS2 pedem a BIOS do console.** Deixe o arquivo numa das suas pastas de jogos (no PS1,
 algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozinho.
 
-### No Linux
+### No Linux e no Windows
 
-Ainda não tem pacote pronto, mas dá para compilar (veja abaixo). Windows está nos planos.
+Ainda não tem instalador pronto, mas dá para compilar (veja [Compilando você mesmo](#compilando-você-mesmo)).
+O hub abre numa janela do Chrome, Chromium ou Edge. O Windows é o sistema menos testado: se
+algo der errado, [conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
 
 ## Controles
 
@@ -102,8 +104,14 @@ Tudo isso dá para trocar em **Ajustes › Controles**.
 
 ## Compilando você mesmo
 
-Você vai precisar de Rust, Node 22 e Python 3. No Mac, também das Xcode Command Line Tools e do
-Homebrew; no Linux, de `libasound2-dev libudev-dev pkg-config`.
+Você vai precisar de [Rust](https://rustup.rs), Node 22 e Python 3, e mais:
+
+- **Mac:** Xcode Command Line Tools e Homebrew (o MoltenVK do PS2 vem dele).
+- **Linux:** `sudo apt install libasound2-dev libudev-dev pkg-config curl unzip`, o Chrome ou
+  o Chromium (para a janela do hub) e um driver Vulkan para PS2 e N64 (`mesa-vulkan-drivers`
+  na maioria das placas).
+- **Windows:** [Git for Windows](https://gitforwindows.org) (os scripts rodam no Git Bash), o
+  Rust com o Visual Studio Build Tools (o `rustup` oferece instalar) e o Edge ou o Chrome.
 
 ```sh
 git clone https://github.com/Aleffelisberto/arkan && cd arkan
@@ -117,7 +125,7 @@ scripts/macos-app.sh --install            # monta o Arkan.app e copia para ~/App
 scripts/macos-app.sh --cores --dmg        # com os emuladores de PS2/N64 dentro, e o .dmg
 ```
 
-**Hub no navegador** (Mac ou Linux, abre numa janela do Chrome/Chromium):
+**Hub no navegador** (Mac, Linux ou Windows, abre numa janela do Chrome/Chromium/Edge):
 
 ```sh
 cargo build --release -p arkan-run -p arkan-hub
@@ -133,11 +141,14 @@ desempenho).
 ```sh
 scripts/fetch-core.sh bsnes
 python3 scripts/make-test-rom.py          # uma ROM de teste que mostra uma tela vermelha
+# .dylib no Mac, .so no Linux, .dll no Windows
 cargo run --release -p arkan-run -- --core cores/bsnes_libretro.dylib --rom arkan-test.sfc
 ```
 
-Seus dados ficam em `~/Library/Application Support/arkan` (Mac) ou `~/.local/share/arkan`
-(Linux).
+Seus dados ficam em `~/Library/Application Support/arkan` (Mac), `~/.local/share/arkan`
+(Linux) ou `%APPDATA%\arkan` (Windows). O registro do que aconteceu (bom para mandar junto
+com um relato de bug) fica em `logs/hub.log` dentro dessa pasta, no app do Mac; com o hub no
+navegador, ele sai no próprio terminal.
 
 ## Como funciona por dentro
 
@@ -168,10 +179,14 @@ Opa, bora! O [`CONTRIBUTING.md`](CONTRIBUTING.md) tem o mapa do projeto, os flux
 (mudar a interface, consertar um jogo que roda com bug, mexer no menu) e o que conferir antes
 da PR. Vai usar IA para abrir a PR? Tudo certo, só aponte ela para esse guia primeiro.
 
-Achou um jogo que roda estranho? Abra uma issue contando qual jogo, qual console e o que
-aconteceu. Se você descobrir o ajuste que resolve, melhor ainda: ele vira uma linha em
+Achou um bug ou um jogo que roda estranho? [Abra uma issue](https://github.com/Aleffelisberto/arkan/issues/new/choose):
+os modelos já perguntam o que ajuda (sistema, controle, console, jogo e o registro). Se você descobrir o ajuste que resolve, melhor ainda: ele vira uma linha em
 [`compat/jogos.toml`](compat/jogos.toml) e todo mundo ganha.
+
+Achou uma falha de segurança? Não abra issue pública: veja o [`SECURITY.md`](SECURITY.md).
+Quem participa segue o [código de conduta](CODE_OF_CONDUCT.md).
 
 ## Licença
 
-GPL-3.0-or-later. Os emuladores libretro têm licenças próprias e são baixados separadamente.
+GPL-3.0-or-later. Os emuladores libretro têm licenças próprias; os que vão dentro do app do Mac
+e as outras peças de terceiros estão listados em [`TERCEIROS.md`](TERCEIROS.md).

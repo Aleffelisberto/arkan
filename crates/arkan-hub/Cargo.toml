@@ -1,6 +1,6 @@
 [package]
 name = "arkan-hub"
-description = "Servidor local do hub: serve a interface, mantém a biblioteca e abre o runtime de jogo. Ponte até o app Tauri."
+description = "Servidor local do hub: serve a interface, mantém a biblioteca e abre o runtime de jogo. No Mac, o arkan-app mostra a mesma interface numa janela própria."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

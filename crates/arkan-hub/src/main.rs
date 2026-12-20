@@ -1,8 +1,8 @@
 //! arkan-hub: servidor local do hub.
 //!
 //! Serve a interface (apps/hub) no navegador, mantém a biblioteca do usuário e
-//! abre o `arkan-run` quando um jogo é escolhido. É a ponte até o app Tauri:
-//! as mesmas rotas viram comandos do Tauri depois, e a interface não muda.
+//! abre o `arkan-run` quando um jogo é escolhido. No Mac, o `arkan-app` mostra a mesma
+//! interface numa janela própria; no Linux e no Windows, ela abre numa janela do Chrome/Edge.
 //!
 //! Segurança: o servidor só escuta em 127.0.0.1, mas qualquer site aberto no navegador
 //! consegue mandar pedidos para lá. Por isso todo pedido precisa do `Host` local, e todo

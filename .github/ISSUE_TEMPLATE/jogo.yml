@@ -1,0 +1,47 @@
+name: Um jogo roda com problema
+description: Imagem errada, lento, som picotando, trava num ponto… Vira um ajuste em compat/jogos.toml.
+labels: [jogo]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Nunca anexe a ROM, a BIOS ou links para elas.** O nome do jogo e a região bastam.
+  - type: input
+    id: jogo
+    attributes:
+      label: Jogo
+      description: Nome como aparece no Arkan e região.
+      placeholder: Prince of Persia - The Sands of Time (EUA)
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options: [SNES, PS1, PS2, N64, GBA]
+    validations:
+      required: true
+  - type: textarea
+    id: oque
+    attributes:
+      label: O que acontece e onde
+      description: Desde o começo ou num ponto específico? Sempre ou às vezes?
+    validations:
+      required: true
+  - type: input
+    id: maquina
+    attributes:
+      label: Sistema e computador
+      placeholder: macOS 26.5, MacBook Air M2
+    validations:
+      required: true
+  - type: input
+    id: ajustes
+    attributes:
+      label: Ajustes de vídeo
+      description: Resolução, widescreen e filtros que estavam ligados (menu do jogo › Vídeo).
+  - type: textarea
+    id: tentou
+    attributes:
+      label: Já tentou algo?
+      description: Opção que resolveu, issue do emulador original (PCSX2, Mupen64Plus…), fps medido com ARKAN_FPS=1.

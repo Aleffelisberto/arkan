@@ -42,6 +42,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/vulkan/icd.d" "$APP/Cont
 
 for b in arkan-app arkan-hub arkan-run arkan-watch; do cp "target/release/$b" "$APP/Contents/MacOS/"; done
 cp -R apps/hub/dist "$APP/Contents/Resources/ui"
+# licenças: a do Arkan e as das peças de terceiros que vão dentro do app (cores, MoltenVK, fontes)
+cp LICENSE TERCEIROS.md "$APP/Contents/Resources/"
 
 cp -L "$LIB/libvulkan.1.dylib" "$APP/Contents/Frameworks/libvulkan.dylib"
 cp -L "$LIB/libMoltenVK.dylib" "$APP/Contents/Frameworks/libMoltenVK.dylib"

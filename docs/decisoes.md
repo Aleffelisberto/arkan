@@ -31,10 +31,10 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Técnica
 
-- **Hub:** Tauri + Svelte 5 + Vite. O CSS veio direto do protótipo, sem Tailwind.
-- **Hub no navegador (ponte):** enquanto o Tauri não está pronto (e em máquinas sem as
-  bibliotecas do WebKitGTK 4.1), o `arkan-hub` serve a mesma interface numa janela do
-  Chrome/Chromium em modo app. As rotas `/api/*` viram comandos do Tauri depois.
+- **Hub:** Svelte 5 + Vite. O CSS veio direto do protótipo, sem Tailwind. O plano inicial era
+  o Tauri; no fim, o app do Mac usa tao + wry direto (ver "App nativo em vez do Tauri").
+- **Hub no navegador:** no Linux e no Windows (e no Mac sem o app), o `arkan-hub` serve a mesma
+  interface numa janela do Chrome/Chromium/Edge em modo app, falando com as rotas `/api/*`.
 - **Menu durante o jogo:** desenhado pelo próprio runtime (CPU + wgpu, fonte Figtree embutida),
   não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
 - **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
@@ -551,3 +551,13 @@ O macOS (26) usa o botão central do controle para abrir o app Jogos, por cima d
 Não há como o Arkan impedir isso: o ajuste é do sistema, em Controles de Videogame › Atalhos do
 Controle. No Mac, Ajustes › Controles começa com um aviso que explica e abre esse lugar, e na
 primeira vez que o controle é usado aparece um lembrete. Nos outros sistemas, nada muda.
+
+## Projeto aberto
+
+O repositório é público (GPL-3.0-or-later) para outras pessoas testarem e mandarem PRs. Issues
+nascem dos modelos em `.github/ISSUE_TEMPLATE` (bug do Arkan ou jogo com problema, que já pedem
+sistema, controle, console e o registro), sem issue em branco; PRs trazem a lista de checagens.
+Falha de segurança vai pelo relato privado do GitHub (`SECURITY.md`). O `main` é protegido:
+tudo entra por PR com a CI passando nos três sistemas. O app do Mac leva a `LICENSE` e o
+`TERCEIROS.md` (cores, MoltenVK, fontes), porque distribui binários GPL e Apache de outros
+projetos; a interface leva o `OFL.txt` das fontes.

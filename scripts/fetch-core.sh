@@ -10,6 +10,8 @@ case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  PLAT="apple/osx/arm64";  EXT="dylib" ;;
   Darwin-x86_64) PLAT="apple/osx/x86_64"; EXT="dylib" ;;
   Linux-x86_64)  PLAT="linux/x86_64";     EXT="so" ;;
+  # Windows pelo Git Bash (ou MSYS2)
+  MINGW64*-x86_64|MSYS*-x86_64) PLAT="windows/x86_64"; EXT="dll" ;;
   *) echo "plataforma $(uname -s)-$(uname -m) ainda não suportada por este script" >&2; exit 1 ;;
 esac
 

@@ -1,4 +1,4 @@
-// Cliente das rotas do arkan-hub. No app Tauri estas funções viram `invoke(...)`.
+// Cliente das rotas do arkan-hub (servidor local em 127.0.0.1), no app do Mac e no navegador.
 
 export type Console = 'SNES' | 'PS1' | 'PS2' | 'N64' | 'GBA'
 
