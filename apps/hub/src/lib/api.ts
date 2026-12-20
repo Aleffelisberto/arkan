@@ -93,6 +93,7 @@ export interface SyncState {
 
 export interface State {
   folders: string[]
+  folder_games?: number[]
   games: Game[]
   playing: { id: string; title: string; for: number } | null
   /** um jogo está abrindo (baixando o emulador, extraindo) */
@@ -242,6 +243,7 @@ export function watchHubPad(onChange?: () => void) {
 export const api = {
   state: () => call<State>('/api/state'),
   achievements: () => call<Achievements>('/api/achievements'),
+  pickFolder: () => call<{ path: string | null }>('/api/pick', {}),
   suggest: () => call<Suggestion[]>('/api/suggest'),
   addFolder: (path: string) => call<{ found: number; new: string[]; state: State }>('/api/folders', { path }),
   removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),

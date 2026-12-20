@@ -19,7 +19,7 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Interface
 
-- Visual preto e minimalista, fonte Geist / Geist Mono, pouca cor; animações sutis de
+- Visual preto e minimalista, fonte Figtree (texto) e Geist Mono (números e atalhos), pouca cor; animações sutis de
   fundo (gradiente que se move devagar, partículas) para a tela não parecer vazia.
 - **Início:** último jogo em destaque com "Continuar", fileiras de jogos abaixo.
 - **Troca de console:** seletor central no topo (Todos · SNES · PS1 · Homebrew), trocado
@@ -35,7 +35,7 @@ Registro das decisões tomadas antes do código, para consulta.
 - **Hub no navegador (ponte):** enquanto o Tauri não está pronto (e em máquinas sem as
   bibliotecas do WebKitGTK 4.1), o `arkan-hub` serve a mesma interface numa janela do
   Chrome/Chromium em modo app. As rotas `/api/*` viram comandos do Tauri depois.
-- **Menu durante o jogo:** desenhado pelo próprio runtime (CPU + wgpu, fonte Geist embutida),
+- **Menu durante o jogo:** desenhado pelo próprio runtime (CPU + wgpu, fonte Figtree embutida),
   não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
 - **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
   hub e pelo runtime.
@@ -342,3 +342,20 @@ Registro das decisões tomadas antes do código, para consulta.
   (`compat: false` no `games/<jogo>.json`). Um ajuste pode travar a resolução, que aparece
   como "fixa neste jogo". Primeiro caso: Prince of Persia: Sands of Time por software em 1×
   (o renderizador por GPU embaralha a tela na hora de jogar, PCSX2 #9815).
+- **Fontes embutidas, Figtree no texto:** o hub carregava a Geist do Google Fonts e, sem
+  internet, caía na fonte do sistema. Agora as fontes vêm no app (`public/fonts`, só o
+  subconjunto latino). O texto passou para a Figtree, mais próxima do visual dos consoles
+  atuais (as fontes do PS5, Xbox e Switch são proprietárias); a Geist Mono segue nos números
+  e atalhos. O menu do jogo usa a mesma Figtree.
+- **Cursor some em tela cheia** depois de 2 s parado e volta ao mexer o mouse.
+- **Adicionar jogos pelo seletor do sistema:** a ação principal da tela é "Escolher pasta",
+  que abre o seletor de pastas do próprio sistema (`/api/pick`: `choose folder` do AppleScript
+  no Mac, zenity ou kdialog no Linux). Sem seletor, a pessoa digita o caminho. As sugestões só
+  mostram pastas com jogo que ainda não estão na biblioteca, e as que já estão aparecem uma vez,
+  com quantos jogos trouxeram. Formatos de arquivo saíram da tela.
+- **Console vazio com cara própria:** filtrar um console sem jogos mostra um fundo com as cores
+  e uma forma que lembram o console (sem logos), o nome por extenso, o ano e um botão para
+  adicionar jogos dele.
+- **Bateria no menu do jogo:** o `arkan-run` lê a bateria a cada minuto (`pmset` no Mac,
+  `/sys/class/power_supply` no Linux), mostra no canto do menu e avisa uma vez ao passar de
+  20% e de 10% fora da tomada. Sem bateria (desktop), não mostra nada.

@@ -6,11 +6,20 @@
   import Controls from './lib/Controls.svelte'
   import { snd, sfxOn, setSfx, unlockAudio } from './lib/sound'
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
+  import { watchMarquee } from './lib/marquee'
   import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
-  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup'
+  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
+  // tela de console vazio: nome por extenso, ano e uma frase do que ele tem de bom
+  const THEME: Record<Exclude<Con, 'Todos'>, { name: string; year: number; line: string }> = {
+    SNES: { name: 'Super Nintendo', year: 1990, line: 'Os clássicos de 16 bits: plataforma, RPG e corrida com cores que marcaram época.' },
+    PS1: { name: 'PlayStation', year: 1994, line: 'Onde o 3D começou de verdade: aventuras, luta e corrida que viraram lenda.' },
+    PS2: { name: 'PlayStation 2', year: 2000, line: 'A maior biblioteca de todos os tempos, com aventuras enormes para jogar na TV.' },
+    N64: { name: 'Nintendo 64', year: 1996, line: 'Mundos em 3D para explorar e partidas para jogar junto no sofá.' },
+    GBA: { name: 'Game Boy Advance', year: 2001, line: 'Os portáteis que cabiam no bolso, agora na tela grande.' },
+  }
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
   const ROWMAX = 10
   const TILE = 208 + 14
@@ -97,6 +106,8 @@
   const cur = $derived(Math.max(0, Math.min(idx, row.length - 1)))
   const sel = $derived(row[cur])
   const selGame = $derived(sel?.kind === 'game' ? sel.g : null)
+  // console escolhido sem nenhum jogo: a tela ganha a cara dele
+  const emptyCon = $derived(con !== 'Todos' && !filtered.length ? con : null)
   const libList = $derived([...filtered].sort((a, b) => a.title.localeCompare(b.title)))
   const playingGame = $derived(st?.playing ? games.find((g) => g.id === st!.playing!.id) ?? null : null)
   // emuladores que ainda faltam para os consoles que estão na biblioteca
@@ -362,6 +373,27 @@
     }
   }
 
+  // seletor de pastas do sistema (Finder no Mac); cancelar não faz nada
+  let picking = $state(false)
+  async function pickAndAdd() {
+    if (busy) return
+    snd('ok')
+    busy = picking = true
+    let path: string | null = null
+    try {
+      path = (await api.pickFolder()).path
+    } catch (e) {
+      say((e as Error).message, true)
+      pathEl?.focus()
+    } finally {
+      busy = picking = false
+    }
+    if (path) await addFolder(path, tilde(path))
+  }
+  const tilde = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, '~')
+  // sugestões que ainda não estão na biblioteca e têm jogo
+  const freshSugg = $derived((sugg ?? []).filter((s) => !s.added && s.count > 0))
+
   // remover pasta pede um segundo toque: tira todos os jogos dela da biblioteca
   async function removeFolder(path: string) {
     if (confirmRemove !== path) {
@@ -419,7 +451,19 @@
   // widescreen do jogo: o geral (ajustes de vídeo) até o jogo ter o seu
   const wideOn = (g: Game) => g.settings.widescreen ?? st?.video.widescreen ?? false
   // resolução fixa pelo ajuste automático (ligado) deste jogo
-  let compatFocus = $state(false)
+  // a linha "Ajustes do jogo" aparece quando o jogo tem algo para ajustar
+  const gameHasSettings = (g: Game) => resSteps(g.console).length > 0 || g.console === 'PS2' || g.compat != null
+  // algo diferente do geral neste jogo
+  const gameCustom = (g: Game) => g.settings.resolution != null || g.settings.widescreen != null || g.compat?.on === false
+  // resumo curto na linha: resolução em uso e o que mais estiver ligado
+  function gameSummary(g: Game) {
+    const parts: string[] = []
+    const r = fixedRes(g) ?? g.settings.resolution ?? (resSteps(g.console).length ? resGeneral(g.console) : null)
+    if (r != null) parts.push(r === 1 ? 'nativa' : `${r}×`)
+    if (g.console === 'PS2' && wideOn(g)) parts.push('16:9')
+    if (g.compat?.on) parts.push('ajuste auto')
+    return parts.join(' · ') || 'ver'
+  }
   const fixedRes = (g: Game) => (g.compat?.on ? g.compat.resolution : null)
   async function toggleCompat(g: Game) {
     snd('ok')
@@ -729,7 +773,10 @@
     })
     padLoop()
     watchHubPad(() => padStep(performance.now()))
+    // texto que não cabe passa de um lado para o outro
+    const stopMarquee = watchMarquee(document.getElementById('app')!)
     return () => {
+      stopMarquee()
       removeEventListener('resize', fit)
       clearInterval(ci)
       document.removeEventListener('visibilitychange', onVis)
@@ -738,14 +785,13 @@
     }
   })
 
-  const qe = $derived(usingPad ? 'LB RB' : 'Q E')
   const ok = $derived(usingPad ? 'A' : 'Enter')
   const no = $derived(usingPad ? 'B' : 'Esc')
   const hints = $derived(
     top === 'home'
-      ? [{ b: qe, t: 'Console', f: () => cycle(1) }, { b: ok, t: selGame ? (selGame.has_resume ? 'Continuar' : 'Jogar') : 'Abrir', f: () => press() }]
+      ? [{ b: ok, t: selGame ? (selGame.has_resume ? 'Continuar' : 'Jogar') : sel?.kind === 'add' ? 'Adicionar jogos' : 'Abrir', f: () => press() }]
       : top === 'lib'
-        ? [{ b: qe, t: 'Console', f: () => cycle(1) }, { b: no, t: 'Voltar', f: back }, { b: ok, t: 'Jogar', f: () => press() }]
+        ? [{ b: no, t: 'Voltar', f: back }, { b: ok, t: 'Jogar', f: () => press() }]
         : [
             { b: no, t: 'Voltar', f: back },
             { b: ok, t: 'Escolher', f: () => press() },
@@ -786,6 +832,13 @@
         {#if selGame}
           {#key selGame.id}
             <div class="layer"><Cover game={selGame} kind="Named_Snaps" fit="fill" w={1280} h={720} /></div>
+          {/key}
+        {:else if emptyCon}
+          {#key emptyCon}
+            <div class="cbg c-{emptyCon.toLowerCase()}" aria-hidden="true">
+              <div class="motif"></div>
+              <span class="wm">{emptyCon}</span>
+            </div>
           {/key}
         {/if}
       </div>
@@ -885,56 +938,52 @@
                   <span class:ok={selGame.cheevos.unlocked > 0}>{selGame.cheevos.unlocked} de {selGame.cheevos.total}</span>
                 </button>
               {/if}
-              {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
-                <!-- travada pelo ajuste automático: mostra a real e não muda -->
-                <div class="chk"><span>Resolução</span><span>{resLabel(fixedRes(selGame)!)} · fixa neste jogo</span></div>
-              {:else if resSteps(selGame.console).length}
-                <button class="chk set" data-f onclick={() => cycleRes(selGame!)}>
-                  <span>Resolução</span>
-                  <span class:ok={selGame.settings.resolution != null}>{selGame.settings.resolution != null ? `${resLabel(selGame.settings.resolution)} neste jogo` : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
+              {#if gameHasSettings(selGame)}
+                <!-- resolução, widescreen e ajuste automático ficam numa tela própria -->
+                <button class="chk set" data-f onclick={() => push('game')}>
+                  <span>Ajustes do jogo</span>
+                  <span class:ok={gameCustom(selGame)}>{gameSummary(selGame)} ›</span>
                 </button>
               {/if}
-              {#if selGame.console === 'PS2'}
-                <button class="chk set" data-f onclick={() => toggleWide(selGame!)}>
-                  <span>Widescreen 16:9</span>
-                  <span class:ok={wideOn(selGame)}>{wideOn(selGame) ? 'ligado' : 'desligado'}</span>
-                </button>
-              {/if}
-              {#if selGame.compat}
-                <!-- o motivo aparece no rodapé enquanto a linha está selecionada (no cartão não cabe) -->
-                <button class="chk set" data-f onclick={() => toggleCompat(selGame!)} onfocus={() => (compatFocus = true)} onblur={() => (compatFocus = false)}>
-                  <span>Ajuste automático</span>
-                  <span class:ok={selGame.compat.on}>{selGame.compat.on ? selGame.compat.fix : 'desligado'}</span>
-                </button>
-              {/if}
-              {#if !resSteps(selGame.console).length}
+              {#if !gameHasSettings(selGame)}
                 <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
               {/if}
             </div>
           </div>
         {/key}
       {:else if sel?.kind === 'add'}
-        <div class="gtitle"><h1>{games.length ? 'Adicionar mais jogos' : 'Sua biblioteca está vazia'}</h1></div>
-        <p class="lead2">
-          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, PS2, N64 e GBA (também dentro de <b>.zip</b> e <b>.7z</b>), busca as capas e guarda o tempo de jogo.
-        </p>
+        {#if emptyCon}
+          <div class="gtitle"><h1>Nenhum jogo de {THEME[emptyCon].name} ainda</h1><span class="tag o">{THEME[emptyCon].year}</span></div>
+          <p class="lead2">
+            {THEME[emptyCon].line}
+            Se você tem jogos de {THEME[emptyCon].name} guardados no computador, mostre a pasta onde eles estão e o Arkan cuida do resto.
+          </p>
+        {:else if games.length}
+          <div class="gtitle"><h1>Adicionar mais jogos</h1></div>
+          <p class="lead2">
+            Tem mais jogos guardados no computador? Escolha a pasta onde eles estão e o Arkan encontra cada um sozinho, coloca as capas e
+            deixa tudo pronto para jogar, guardando seu tempo de jogo e onde você parou.
+          </p>
+        {:else}
+          <div class="gtitle"><h1>Vamos montar sua biblioteca</h1></div>
+          <p class="lead2">
+            Escolha a pasta onde estão seus jogos de <b>Super Nintendo</b>, <b>PlayStation</b>, <b>PlayStation 2</b>, <b>Nintendo 64</b> ou
+            <b>Game Boy Advance</b>. O Arkan encontra cada um, coloca as capas e guarda seu tempo de jogo e onde você parou.
+          </p>
+        {/if}
+        <button class="btn p cta" data-f onclick={() => push('add')}>
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{emptyCon ? `Adicionar jogos de ${THEME[emptyCon].name}` : 'Escolher pasta de jogos'}
+        </button>
       {:else if sel?.kind === 'all'}
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
       {/if}
 
-      {#if compatFocus && selGame?.compat}
-        <div class="compat-note">
-          <b>Ajuste automático{selGame.compat.on ? '' : ' (desligado)'}:</b> {selGame.compat.reason}
-          {#if selGame.compat.issue}<span class="bug">Bug: {selGame.compat.issue.replace(/^https?:\/\//, '')}</span>{/if}
-          <span class="bug">Enter {selGame.compat.on ? 'desliga' : 'liga'} neste jogo.</span>
-        </div>
-      {/if}
       {@render hintbar()}
     </section>
 
     <!-- ======================================================= BIBLIOTECA -->
     <section class="scr" class:on={top === 'lib'} class:under={top === 'add' && stack.includes('lib')} id="s-lib">
-      <div class="shade" style="background:radial-gradient(ellipse at 30% 0%,#1a1a22,#000 70%)"></div>
+      <div class="shade" style="background:radial-gradient(ellipse at 30% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
       <div class="lhead">
         <h1>Biblioteca</h1>
         <span class="tag o">{filtered.length} {filtered.length == 1 ? 'jogo' : 'jogos'}</span>
@@ -965,7 +1014,7 @@
 
     <!-- ======================================================= CONQUISTAS -->
     <section class="scr" class:on={top === 'ach'} class:under={top === 'set' && stack.includes('ach')} id="s-ach">
-      <div class="shade" style="background:radial-gradient(ellipse at 70% 0%,#221d12,#000 70%)"></div>
+      <div class="shade" style="background:radial-gradient(ellipse at 70% 0%,rgb(34,29,18) 0%,rgb(26,22,14) 10%,rgb(18,15,10) 20%,rgb(12,10,6) 30%,rgb(7,6,4) 40%,rgb(4,3,2) 50%,rgb(2,1,1) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
       <div class="lhead">
         <h1>Conquistas</h1>
         {#if ach?.user}
@@ -1034,10 +1083,10 @@
 
     <!-- ======================================================= ADICIONAR -->
     <section class="scr" class:on={top === 'add'} id="s-add">
-      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,#1a1a22,#000 70%)"></div>
+      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
       <div class="aw">
         <h1>Adicionar jogos</h1>
-        <p class="lead">Escolha uma pasta. O Arkan procura jogos dentro dela (e em até 4 subpastas) e identifica cada um pelo conteúdo do arquivo.</p>
+        <p class="lead">Mostre onde seus jogos estão guardados. O Arkan reconhece cada um sozinho e coloca na biblioteca com capa.</p>
 
         {#if added}
           <div class="li">
@@ -1059,43 +1108,93 @@
             <button class="btn" data-f onclick={() => { snd('back'); added = null; setTimeout(refocus, 30) }}>Outra pasta</button>
           </div>
         {:else}
-          <h3>Pastas encontradas neste computador</h3>
+          <button class="pick" data-f disabled={busy} onclick={pickAndAdd}>
+            <span class="ico"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M12 11v5M9.5 13.5h5" /></svg></span>
+            <span><b>{picking ? 'Esperando você escolher…' : busy ? 'Procurando jogos…' : 'Escolher pasta'}</b>Abre a janela de pastas do computador. Pode ser a pasta que tem tudo misturado.</span>
+          </button>
+
           {#if sugg === null}
-            <div class="li"><span>procurando…</span></div>
-          {:else if !sugg.length}
-            <div class="li"><span>Nenhuma pasta comum encontrada. Digite o caminho abaixo.</span></div>
-          {:else}
-            {#each sugg as s (s.path)}
-              <button class="li src" class:danger={confirmRemove === s.path} data-f disabled={busy} onblur={() => (confirmRemove = null)} onclick={() => (s.added ? removeFolder(s.path) : addFolder(s.path, s.label))}>
-                <span><b>{s.label}</b>{s.titles.length ? s.titles.slice(0, 3).join(' · ') : 'nenhum jogo encontrado'}</span>
-                <span class="v" class:ok={s.added && confirmRemove !== s.path}>{confirmRemove === s.path ? 'aperte de novo para remover' : s.added ? 'na biblioteca · remover' : `${s.count} ${s.count == 1 ? 'jogo' : 'jogos'}`}</span>
+            <h3>Sugestões</h3>
+            <div class="li"><span class="dim">procurando pastas com jogos…</span></div>
+          {:else if freshSugg.length}
+            <h3>Achamos jogos aqui</h3>
+            {#each freshSugg as s (s.path)}
+              <button class="li src" data-f disabled={busy} onclick={() => addFolder(s.path, s.label)}>
+                <span><b>{s.label}</b>{s.titles.slice(0, 3).join(' · ')}{s.count > 3 ? ' …' : ''}</span>
+                <span class="v add">+ {s.count} {s.count == 1 ? 'jogo' : 'jogos'}</span>
               </button>
             {/each}
           {/if}
 
-          <h3>Ou digite o caminho</h3>
+          {#if st?.folders.length}
+            <h3>Já na sua biblioteca</h3>
+            {#each st.folders as f, i (f)}
+              <button class="li src" class:danger={confirmRemove === f} data-f onblur={() => (confirmRemove = null)} onclick={() => removeFolder(f)}>
+                <span><b>{tilde(f)}</b>{st.folder_games ? `${st.folder_games[i]} ${st.folder_games[i] == 1 ? 'jogo' : 'jogos'}` : ''}</span>
+                <span class="v">{confirmRemove === f ? 'aperte de novo para tirar' : 'tirar da biblioteca'}</span>
+              </button>
+            {/each}
+          {/if}
+
+          <h3>Prefere digitar o caminho?</h3>
           <div class="li path">
-            <input data-f bind:this={pathEl} bind:value={pathInput} placeholder="~/Jogos/SNES" spellcheck="false" aria-label="Caminho da pasta" />
+            <input data-f bind:this={pathEl} bind:value={pathInput} placeholder="ex.: ~/Jogos" spellcheck="false" aria-label="Caminho da pasta" />
             <button class="btn sm p" onclick={() => addFolder(pathInput)} disabled={busy || !pathInput.trim()} tabindex="-1">{busy ? 'lendo…' : 'Adicionar'}</button>
           </div>
 
-          {#if st?.folders.length}
-            <h3>Pastas na biblioteca</h3>
-            {#each st.folders as f (f)}
-              <button class="li" class:danger={confirmRemove === f} data-f onblur={() => (confirmRemove = null)} onclick={() => removeFolder(f)}>
-                <span class="mono" style="font-size:12.5px">{f}</span><span class="v">{confirmRemove === f ? 'aperte de novo para remover' : 'remover'}</span>
-              </button>
-            {/each}
-          {/if}
-          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; PS2 · .iso .chd .cso &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip ou .7z</p>
+          <p class="fnote">
+            Funciona com jogos de Super Nintendo, PlayStation, PlayStation 2, Nintendo 64 e Game Boy Advance, inclusive compactados.
+            O Arkan olha até 4 pastas para dentro e não mexe nos seus arquivos. Tirar uma pasta da biblioteca não apaga nada.
+          </p>
         {/if}
       </div>
       {@render hintbar()}
     </section>
 
+    <!-- ======================================================= AJUSTES DO JOGO -->
+    <section class="scr" class:on={top === 'game'} id="s-game">
+      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      {#if selGame}
+        <div class="aw">
+          <h1>Ajustes do jogo</h1>
+          <p class="lead">{selGame.title} · valem só para este jogo; o resto segue os ajustes gerais de vídeo.</p>
+          {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
+            <!-- travada pelo ajuste automático: mostra a real e não muda -->
+            <div class="opt ro">
+              <div><b>Resolução</b>fixa enquanto o ajuste automático estiver ligado</div>
+              <span class="val">{resLabel(fixedRes(selGame)!)}</span>
+            </div>
+          {:else if resSteps(selGame.console).length}
+            <button class="opt" data-f onclick={() => cycleRes(selGame!)}>
+              <div><b>Resolução</b>{selGame.settings.resolution != null ? 'escolhida para este jogo' : 'segue a geral do console'} · aperte para trocar</div>
+              <span class="val">{selGame.settings.resolution != null ? resLabel(selGame.settings.resolution) : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
+            </button>
+          {/if}
+          {#if selGame.console === 'PS2'}
+            <button class="opt" data-f onclick={() => toggleWide(selGame!)}>
+              <div><b>Widescreen 16:9</b>nos jogos que têm patch, ocupa a largura toda da tela</div>
+              <span class="tg" class:on={wideOn(selGame)}></span>
+            </button>
+          {/if}
+          {#if selGame.compat}
+            <button class="opt" data-f onclick={() => toggleCompat(selGame!)}>
+              <div>
+                <b>Ajuste automático · {selGame.compat.fix}</b>
+                {selGame.compat.reason}
+                {#if selGame.compat.issue}<span class="bug">Bug: {selGame.compat.issue.replace(/^https?:\/\//, '')}</span>{/if}
+              </div>
+              <span class="tg" class:on={selGame.compat.on}></span>
+            </button>
+          {/if}
+          <p class="fnote">Salvar e carregar estados ficam no menu do jogo (Esc ou o botão Home do controle).</p>
+        </div>
+      {/if}
+      {@render hintbar()}
+    </section>
+
     <!-- ======================================================= AJUSTES -->
     <section class="scr" class:on={top === 'setup'} id="s-setup">
-      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,#1a1a22,#000 70%)"></div>
+      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
       <div class="aw">
         <h1>Ajustar para a sua tela</h1>
         <p class="lead">
@@ -1122,7 +1221,7 @@
     </section>
 
     <section class="scr" class:on={top === 'set'} class:under={top === 'add' && stack.includes('set')} id="s-set">
-      <div class="shade" style="background:radial-gradient(ellipse at 20% 0%,#1a1a22,#000 70%)"></div>
+      <div class="shade" style="background:radial-gradient(ellipse at 20% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
       <div class="swrap">
         <div class="scat">
           <h1 class="stitle">Ajustes</h1>
@@ -1230,7 +1329,7 @@
           {:else if cat === 'RetroAchievements'}
             <h2>RetroAchievements</h2>
             {#if st?.ra}
-              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} pontos</div><span class="val okv">modo casual</span></div>
+              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} {st.ra.score === 1 ? 'ponto' : 'pontos'}</div><span class="val okv">modo casual</span></div>
               <button class="opt" data-f onclick={raLogout}><div><b>Sair da conta</b>o Arkan esquece o token de acesso</div><span class="val dimv">sair</span></button>
               <p class="snote">As conquistas aparecem durante o jogo e vão para o seu perfil em retroachievements.org.</p>
             {:else}
@@ -1241,7 +1340,7 @@
               </form>
               <p class="snote">O Arkan guarda só o token de acesso, nunca a senha. Não tem conta? Crie em retroachievements.org.</p>
             {/if}
-            <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O hardcore chega quando o Arkan for aprovado pelo RetroAchievements.</p>
+            <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O modo hardcore ainda não está disponível no Arkan.</p>
           {:else if cat === 'Controles'}
             <h2>Controles</h2>
             {#if st}

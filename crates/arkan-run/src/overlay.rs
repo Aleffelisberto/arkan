@@ -27,8 +27,8 @@ impl Fonts {
     pub fn new() -> Self {
         let load = |b: &[u8]| Font::from_bytes(b, FontSettings::default()).expect("fonte embutida válida");
         Self {
-            regular: load(include_bytes!("../assets/Geist-Regular.ttf")),
-            medium: load(include_bytes!("../assets/Geist-Medium.ttf")),
+            regular: load(include_bytes!("../assets/Figtree-Regular.ttf")),
+            medium: load(include_bytes!("../assets/Figtree-Medium.ttf")),
             cache: HashMap::new(),
         }
     }
