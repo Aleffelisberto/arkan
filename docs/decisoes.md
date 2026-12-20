@@ -509,3 +509,13 @@ quê (`sniff.rs`, `examine`, `scan_report`).
   Downloads. Os programas ao lado (`arkan-hub`, `arkan-run`, `arkan-watch`) ganham o nome
   `dev.arkan.<programa>`. Um certificado próprio seria mais forte, mas exigiria marcá-lo como
   confiável no sistema (com a senha da conta) em cada Mac.
+## Bateria do GameSir no modo Switch
+
+O GameSir no modo Switch ligado por USB (o receptor 2.4G, que aparece como "Pro Controller" da
+Zikway, ou o cabo) manda sempre `0x91` no byte de carga: "cheio, carregando, na tomada",
+com qualquer carga. O Arkan mostrava 100% até o controle desligar sem bateria. Agora, nesse
+caso (`no_power` no leitor do modo Switch), a carga não aparece: melhor nada do que um número
+falso. O macOS (GameController) não vê esse controle, e a interface própria do GameSir
+(página 0xFF7A) não manda nada sem ser perguntada; perguntar exigiria o protocolo deles. O Pro
+Controller da Nintendo continua mostrando a carga. Por Bluetooth, a do GameSir também é lida, mas
+ainda não foi conferido se ele manda a carga verdadeira por lá.
