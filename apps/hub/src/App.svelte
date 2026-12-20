@@ -17,7 +17,7 @@
   import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
   type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game' | 'disc'
-  const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
+  const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA', 'PSP'] as const
   type Con = (typeof CONS)[number]
   // tela de console vazio: nome por extenso, ano e uma frase do que ele tem de bom
   const THEME: Record<Exclude<Con, 'Todos'>, { name: string; year: number; line: string }> = {
@@ -26,6 +26,7 @@
     PS2: { name: 'PlayStation 2', year: 2000, line: 'A maior biblioteca de todos os tempos, com aventuras enormes para jogar na TV.' },
     N64: { name: 'Nintendo 64', year: 1996, line: 'Mundos em 3D para explorar e partidas para jogar junto no sofá.' },
     GBA: { name: 'Game Boy Advance', year: 2001, line: 'Os portáteis que cabiam no bolso, agora na tela grande.' },
+    PSP: { name: 'PlayStation Portable', year: 2004, line: 'Jogos com cara de console de mesa num portátil, agora com a nitidez de uma TV.' },
   }
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
   const ROWMAX = 10
@@ -70,7 +71,7 @@
     }
   }
   const mb = (b: number) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1).replace('.', ',')} MB`)
-  const TRIVIA_COLOR: Record<string, string> = { SNES: '#b9a9e6', N64: '#f0c828', GBA: '#a896ff', PS1: '#c8c8d2', PS2: '#6ea0ff' }
+  const TRIVIA_COLOR: Record<string, string> = { SNES: '#b9a9e6', N64: '#f0c828', GBA: '#a896ff', PS1: '#c8c8d2', PS2: '#6ea0ff', PSP: '#8fd0de' }
   // carga dos controles que o macOS conhece: o app do Mac lê no GameController e entrega aqui
   // (o hub não consegue). Quando vem, vale mais que a do hub, que no Mac só vê o modo Switch
   let sysPads = $state.raw<PadPower[]>([])
@@ -475,8 +476,8 @@
   }
 
   // ---------------------------------------------------------------- recomendação de tela
-  let rec = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1 })
-  let recBase = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1 })
+  let rec = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1, psp: 2 })
+  let recBase = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1, psp: 2 })
   let recScreen = $state<RecScreen>({ width: 0, height: 0 })
   function openSetup(first = false) {
     recScreen = currentScreen()
@@ -487,16 +488,20 @@
       setTimeout(refocus, 60)
     } else push('setup')
   }
-  const recSteps = (c: 'PS1' | 'N64' | 'PS2') => st?.resolution_steps?.[c] ?? [1]
-  function recCycle(c: 'PS1' | 'N64' | 'PS2') {
+  type RecCon = 'PS1' | 'N64' | 'PS2' | 'PSP'
+  const REC_KEY = { PS1: 'ps1', N64: 'n64', PS2: 'ps2', PSP: 'psp' } as const
+  const recSteps = (c: RecCon) => st?.resolution_steps?.[c] ?? [1]
+  function recCycle(c: RecCon) {
     snd('move')
-    const k = c === 'PS1' ? 'ps1' : c === 'N64' ? 'n64' : 'ps2'
+    const k = REC_KEY[c]
     const steps = recSteps(c)
     rec = { ...rec, [k]: steps.find((s) => s > rec[k]) ?? steps[0] }
   }
   async function applySetup() {
     snd('ok')
-    const ok = await act(() => api.setVideo({ widescreen: rec.widescreen, ps1_resolution: rec.ps1, n64_resolution: rec.n64, ps2_resolution: rec.ps2 }))
+    const ok = await act(() =>
+      api.setVideo({ widescreen: rec.widescreen, ps1_resolution: rec.ps1, n64_resolution: rec.n64, ps2_resolution: rec.ps2, psp_resolution: rec.psp }),
+    )
     if (!ok) return
     await act(() => api.setupDone(), true)
     stack = stack.filter((s) => s !== 'setup')
@@ -659,7 +664,15 @@
   const resSteps = (c: Console) => st?.resolution_steps?.[c] ?? []
   const resLabel = (r: number) => (r === 1 ? 'nativa' : `${r}×`)
   const resGeneral = (c: Console) =>
-    (c === 'PS2' ? st?.video.ps2_resolution : c === 'PS1' ? st?.video.ps1_resolution : c === 'N64' ? st?.video.n64_resolution : 1) ?? 1
+    (c === 'PS2'
+      ? st?.video.ps2_resolution
+      : c === 'PS1'
+        ? st?.video.ps1_resolution
+        : c === 'N64'
+          ? st?.video.n64_resolution
+          : c === 'PSP'
+            ? st?.video.psp_resolution
+            : 1) ?? 1
   async function cycleRes(g: Game) {
     snd('ok')
     const steps = resSteps(g.console)
@@ -1231,8 +1244,8 @@
             </div>
             <div class="card">
               <h3>Progresso</h3>
-              {#if selGame.console !== 'PS2'}
-                <!-- no PS2 o save do jogo fica no memory card, não num .srm -->
+              {#if selGame.console !== 'PS2' && selGame.console !== 'PSP'}
+                <!-- no PS2 o save do jogo fica no memory card, e no PSP no memory stick, não num .srm -->
                 <div class="chk"><span>Save do jogo</span><span class:ok={selGame.has_save}>{selGame.has_save ? 'salvo' : '—'}</span></div>
               {/if}
               <div class="chk"><span>Save state</span><span class:ok={selGame.has_state}>{selGame.has_state ? 'slot 1' : '—'}</span></div>
@@ -1275,8 +1288,8 @@
         {:else}
           <div class="gtitle"><h1>Vamos montar sua biblioteca</h1></div>
           <p class="lead2">
-            Escolha a pasta onde estão seus jogos de <b>Super Nintendo</b>, <b>PlayStation</b>, <b>PlayStation 2</b>, <b>Nintendo 64</b> ou
-            <b>Game Boy Advance</b>. O Arkan encontra cada um, coloca as capas e guarda seu tempo de jogo e onde você parou.
+            Escolha a pasta onde estão seus jogos de <b>Super Nintendo</b>, <b>PlayStation</b>, <b>PlayStation 2</b>, <b>Nintendo 64</b>,
+            <b>Game Boy Advance</b> ou <b>PSP</b>. O Arkan encontra cada um, coloca as capas e guarda seu tempo de jogo e onde você parou.
           </p>
         {/if}
         {#if !(st?.scanning && !games.length && !emptyCon)}
@@ -1564,11 +1577,11 @@
           <div><b>Widescreen nos jogos de PS2</b>{isWide(recScreen) ? 'sua tela é larga: os jogos com patch ocupam a largura toda (16:9)' : 'sua tela é mais quadrada: o 4:3 original preenche melhor'}{rec.widescreen === recBase.widescreen ? ' · recomendado' : ''}</div>
           <span class="tg" class:on={rec.widescreen}></span>
         </button>
-        {#each [['PS1', 'ps1', 'polígonos sem tremer acima da nativa · leve'], ['N64', 'n64', '2× roda liso; 4× pede uma GPU forte'], ['PS2', 'ps2', '2× roda liso; 4× pede uma GPU forte']] as [c, k, note] (c)}
-          {@const v = rec[k as 'ps1' | 'n64' | 'ps2']}
-          <button class="opt" data-f onclick={() => recCycle(c as 'PS1' | 'N64' | 'PS2')}>
-            <div><b>Resolução do {c}</b>{note}{v === recBase[k as 'ps1' | 'n64' | 'ps2'] ? ' · recomendado' : ''}</div>
-            <span class="val">{v === 1 ? 'nativa' : `${v}× · ${linesLabel(c as 'PS1' | 'N64' | 'PS2', v)}`}</span>
+        {#each [['PS1', 'polígonos sem tremer acima da nativa · leve'], ['N64', '2× roda liso; 4× pede uma GPU forte'], ['PS2', '2× roda liso; 4× pede uma GPU forte'], ['PSP', '2× já fica nítido e é leve; 4× passa de 1080p']] as [c, note] (c)}
+          {@const v = rec[REC_KEY[c as RecCon]]}
+          <button class="opt" data-f onclick={() => recCycle(c as RecCon)}>
+            <div><b>Resolução do {c}</b>{note}{v === recBase[REC_KEY[c as RecCon]] ? ' · recomendado' : ''}</div>
+            <span class="val">{v === 1 ? 'nativa' : `${v}× · ${linesLabel(c as RecCon, v)}`}</span>
           </button>
         {/each}
         <div class="btns">
@@ -1598,7 +1611,7 @@
               </button>
             {/each}
             <button class="opt" data-f onclick={() => push('add')}>
-              <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, PS2, N64 e GBA dentro dela</div><span class="val">+</span>
+              <div><b>Adicionar pasta</b>procura jogos de SNES, PS1, PS2, N64, GBA e PSP dentro dela</div><span class="val">+</span>
             </button>
             <button class="opt" data-f onclick={rescan}>
               <div><b>Procurar jogos de novo</b>o Arkan já olha as pastas sozinho; use se algo não aparecer</div><span class="val">{games.length} {games.length == 1 ? 'jogo' : 'jogos'}</span>
@@ -1648,7 +1661,7 @@
               <div><b>Tamanho da janela</b>em múltiplos da resolução original · 256×224 no SNES</div><span class="val">{st?.video.scale ?? 3}×</span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ sharp_3d: !st?.video.sharp_3d })}>
-              <div><b>Imagem nítida nos consoles 3D</b>PS1, N64 e PS2 esticados com bicúbico e realce de borda, sem pixels desiguais</div><span class="tg" class:on={st?.video.sharp_3d}></span>
+              <div><b>Imagem nítida nos consoles 3D</b>PS1, N64, PS2 e PSP esticados com bicúbico e realce de borda, sem pixels desiguais</div><span class="tg" class:on={st?.video.sharp_3d}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ snes_filter: nextFilter(SNES_FILTERS, st?.video.snes_filter) })}>
               <div><b>Filtro do SNES</b>suave: pixels nítidos e do mesmo tamanho · TV de tubo: linhas de varredura e brilho de fósforo</div>
@@ -1662,7 +1675,7 @@
               <div><b>Cores do GBA como no aparelho</b>os jogos foram pintados para a tela escura do GBA; sem isso as cores saem estouradas</div><span class="tg" class:on={st?.video.gba_color}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ postfx: nextPostfx(st?.video.postfx) })}>
-              <div><b>Realce nos consoles 3D</b>PS1, N64 e PS2: suaviza o serrilhado e a trama de pontinhos (FXAA) e dá vida às cores apagadas, sem estourar as fortes</div>
+              <div><b>Realce nos consoles 3D</b>PS1, N64, PS2 e PSP: suaviza o serrilhado e a trama de pontinhos (FXAA) e dá vida às cores apagadas, sem estourar as fortes</div>
               <span class="val">{POSTFX_LABEL[st?.video.postfx ?? 'aacolor']}</span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ ps2_enhanced: !st?.video.ps2_enhanced })}>
@@ -1686,6 +1699,10 @@
               <div><b>Resolução do PS2</b>desenha os jogos de PS2 em mais pixels pela GPU · 2× costuma rodar liso; 4× pede uma GPU forte</div>
               <span class="val">{resLabel(resGeneral('PS2'))}</span>
             </button>
+            <button class="opt" data-f onclick={() => setVideo({ psp_resolution: nextGeneral('PSP') })}>
+              <div><b>Resolução do PSP</b>o PSP tem só 272 linhas: 2× (544p) já fica nítido na TV e é leve · 4× passa de 1080p</div>
+              <span class="val">{resLabel(resGeneral('PSP'))}</span>
+            </button>
             <button class="opt" data-f onclick={() => setVideo({ widescreen: !st?.video.widescreen })}>
               <div><b>Widescreen nos jogos de PS2</b>16:9 nos jogos que têm o patch, ocupando a largura da TV · cada jogo também pode ter o seu (no card ou no menu dele)</div><span class="tg" class:on={st?.video.widescreen}></span>
             </button>
@@ -1706,7 +1723,7 @@
               <label class="li path"><span class="lab">Pasta</span><input data-f data-enter="sync" bind:value={syncInput} placeholder="~/Dropbox/Arkan" spellcheck="false" aria-label="Pasta de sincronização" /></label>
               <div class="btns" style="margin-top:6px"><button class="btn p" data-f onclick={() => setSync(syncInput)} disabled={syncBusy || !syncInput.trim()}>{syncBusy ? 'Sincronizando…' : 'Usar esta pasta'}</button></div>
             {/if}
-            <p class="snote">Escolha uma pasta que já é sincronizada entre seus computadores (Dropbox, iCloud Drive, Google Drive, Syncthing). O Arkan copia para lá os saves, save states e memory cards do PS2, e traz de lá os mais novos. Se o mesmo save mudou nos dois computadores, fica o mais recente e o outro vai para <span class="mono">sync-backup</span> na pasta de dados.</p>
+            <p class="snote">Escolha uma pasta que já é sincronizada entre seus computadores (Dropbox, iCloud Drive, Google Drive, Syncthing). O Arkan copia para lá os saves, save states, memory cards do PS2 e saves do PSP, e traz de lá os mais novos. Se o mesmo save mudou nos dois computadores, fica o mais recente e o outro vai para <span class="mono">sync-backup</span> na pasta de dados.</p>
           {:else if cat === 'Som'}
             <h2>Som</h2>
             <button class="opt" data-f onclick={toggleMusic}>
@@ -1753,7 +1770,7 @@
             {#if st}
               <Controls controls={st.controls} {usingPad} bind:capturing onsave={(c) => act(() => api.setControls(c))} onreset={() => act(() => api.setControls({ reset: true }))} />
             {/if}
-            <p class="snote">Escolha um botão do console e aperte a tecla ou o botão do controle que você quer usar. Esc, F1–F12 e o botão central do controle ficam reservados para o menu do Arkan. No N64, A fica no B do SNES e B no Y; no PS2, ✕ embaixo e ○ à direita. Vale a partir do próximo jogo aberto.</p>
+            <p class="snote">Escolha um botão do console e aperte a tecla ou o botão do controle que você quer usar. Esc, F1–F12 e o botão central do controle ficam reservados para o menu do Arkan. No N64, A fica no B do SNES e B no Y; no PS2 e no PSP, ✕ embaixo e ○ à direita. Vale a partir do próximo jogo aberto.</p>
           {:else}
             <h2>Sobre</h2>
             <button class="opt ro" data-f><div><b>Arkan</b>seus jogos antigos com cara de console · livre e de código aberto · em beta</div><span class="val">{st?.version} beta</span></button>
@@ -1762,9 +1779,10 @@
             <button class="opt ro" data-f><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
             <button class="opt ro" data-f><div><b>N64</b>emulador Mupen64Plus-Next (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
             <button class="opt ro" data-f><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>PSP</b>emulador PPSSPP (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PSP}>{st?.cores?.PSP ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
             <button class="opt ro" data-f><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></button>
             <button class="opt ro" data-f><div><b>BIOS do PS2</b>copiada das suas pastas de jogos (arquivo .bin de 4 MB)</div><span class="val" class:okv={!!st?.ps2_bios} class:dimv={!st?.ps2_bios}>{st?.ps2_bios ?? 'não encontrada'}</span></button>
-            <button class="opt ro" data-f><div><b>Vulkan</b>usado pelo PS2{st?.vulkan ? '' : ' · no Mac: scripts/macos-vulkan.sh'}</div><span class="val" class:okv={st?.vulkan} class:dimv={!st?.vulkan}>{st?.vulkan ? 'pronto' : 'não encontrado'}</span></button>
+            <button class="opt ro" data-f><div><b>Vulkan</b>usado pelo PS2 e pelo PSP{st?.vulkan ? '' : ' · no Mac: scripts/macos-vulkan.sh'}</div><span class="val" class:okv={st?.vulkan} class:dimv={!st?.vulkan}>{st?.vulkan ? 'pronto' : 'não encontrado'}</span></button>
             <button class="opt ro" data-f><div><b>Dados</b>saves, save states e emuladores</div><span class="val dimv mono">{home(st?.data_dir ?? '')}</span></button>
             <button class="opt ro" data-f><div><b>Capas</b>libretro-thumbnails</div><span class="val dimv">sem conta, sem chave</span></button>
           {/if}

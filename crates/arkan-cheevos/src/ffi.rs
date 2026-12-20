@@ -18,6 +18,7 @@ pub const RC_CONSOLE_SUPER_NINTENDO: u32 = 3;
 pub const RC_CONSOLE_GAMEBOY_ADVANCE: u32 = 5;
 pub const RC_CONSOLE_PLAYSTATION: u32 = 12;
 pub const RC_CONSOLE_PLAYSTATION_2: u32 = 21;
+pub const RC_CONSOLE_PSP: u32 = 41;
 
 pub const RC_CLIENT_LOG_LEVEL_WARN: c_int = 2;
 

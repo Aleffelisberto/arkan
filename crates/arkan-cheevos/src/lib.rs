@@ -158,6 +158,7 @@ pub enum Console {
     N64,
     Gba,
     Ps2,
+    Psp,
 }
 
 impl Console {
@@ -169,15 +170,19 @@ impl Console {
             Console::N64 => ffi::RC_CONSOLE_NINTENDO_64,
             Console::Gba => ffi::RC_CONSOLE_GAMEBOY_ADVANCE,
             Console::Ps2 => ffi::RC_CONSOLE_PLAYSTATION_2,
+            Console::Psp => ffi::RC_CONSOLE_PSP,
         }
     }
 
     /// Descobre o console pela extensão do arquivo; nos formatos de disco
-    /// comuns a PS1 e PS2 (.cue, .bin, .chd) decide pelo nome do core.
+    /// comuns a PS1, PS2 e PSP (.cue, .bin, .chd, .iso, .cso, .pbp) decide pelo nome do core.
     pub fn detect(path: &Path, core_name: &str) -> Option<Self> {
         let ext = path.extension()?.to_string_lossy().to_lowercase();
         let core = core_name.to_lowercase();
         let ps2_core = core.contains("ps2") || core.contains("pcsx2");
+        if core.contains("ppsspp") {
+            return matches!(ext.as_str(), "iso" | "cso" | "chd" | "pbp").then_some(Console::Psp);
+        }
         Some(match ext.as_str() {
             "sfc" | "smc" => Console::Snes,
             "gba" => Console::Gba,
@@ -289,10 +294,15 @@ pub fn hash_file(console: Console, path: &Path) -> Result<String, String> {
 }
 
 /// Formatos que o leitor de disco da rcheevos não abre (precisariam de um
-/// leitor próprio). Melhor avisar do que mandar um hash errado.
-fn unsupported_format(path: &Path) -> Option<String> {
+/// leitor próprio). Melhor avisar do que mandar um hash errado. O .pbp do PSP serve: a
+/// rcheevos usa o arquivo inteiro como hash.
+fn unsupported_format(console: Console, path: &Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
-    matches!(ext.as_str(), "chd" | "cso" | "pbp").then_some(ext)
+    match ext.as_str() {
+        "pbp" if console == Console::Psp => None,
+        "chd" | "cso" | "pbp" => Some(ext),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +741,7 @@ impl Session {
         core: (&str, &str),
         memory: &Memory,
     ) -> Result<Self, String> {
-        if let Some(ext) = unsupported_format(rom_path) {
+        if let Some(ext) = unsupported_format(console, rom_path) {
             return Err(format!("RetroAchievements: conquistas ainda não funcionam com .{ext}"));
         }
         // tudo que pode falhar vem antes de criar o cliente C, para não vazá-lo
@@ -1020,6 +1030,10 @@ mod tests {
         std::fs::write(&gba, &rom).unwrap();
         assert_eq!(hash_file(Console::Gba, &gba).unwrap().len(), 32);
         assert!(hash_file(Console::Gba, &scratch("nao-existe.gba")).is_err());
+        // EBOOT.PBP do PSP: a rcheevos usa o arquivo inteiro
+        let pbp = scratch("EBOOT.PBP");
+        std::fs::write(&pbp, b"\0PBP\0\0\x01\0qualquer coisa").unwrap();
+        assert_eq!(hash_file(Console::Psp, &pbp).unwrap().len(), 32);
         let _ = std::fs::remove_dir_all(sfc.parent().unwrap());
     }
 
@@ -1031,8 +1045,15 @@ mod tests {
         assert_eq!(Console::detect(Path::new("a.cue"), "LRPS2"), Some(Console::Ps2));
         assert_eq!(Console::detect(Path::new("a.iso"), "pcsx2"), Some(Console::Ps2));
         assert_eq!(Console::detect(Path::new("a.zip"), "bsnes"), None);
-        assert!(unsupported_format(Path::new("a.chd")).is_some());
-        assert!(unsupported_format(Path::new("a.cue")).is_none());
+        assert_eq!(Console::detect(Path::new("a.iso"), "PPSSPP"), Some(Console::Psp));
+        assert_eq!(Console::detect(Path::new("EBOOT.PBP"), "PPSSPP"), Some(Console::Psp));
+        assert_eq!(Console::detect(Path::new("a.pbp"), "SwanStation"), Some(Console::Ps1));
+        assert_eq!(Console::detect(Path::new("a.elf"), "PPSSPP"), None);
+        assert!(unsupported_format(Console::Ps1, Path::new("a.chd")).is_some());
+        assert!(unsupported_format(Console::Ps1, Path::new("a.cue")).is_none());
+        assert!(unsupported_format(Console::Ps1, Path::new("a.pbp")).is_some());
+        assert!(unsupported_format(Console::Psp, Path::new("a.pbp")).is_none());
+        assert!(unsupported_format(Console::Psp, Path::new("a.cso")).is_some());
     }
 
     #[test]
@@ -1058,6 +1079,21 @@ mod tests {
             assert_eq!(b[0], 0xCD);
         }
         assert!(map_memory(Console::Snes, &Memory::default()).is_none());
+    }
+
+    #[test]
+    fn maps_psp_ram_block() {
+        // o PPSSPP expõe só a RAM (64 MB, sem mapa): o endereço do RetroAchievements é o
+        // deslocamento dentro dela (a RAM do jogo começa em 0x00800000)
+        let mut ram = vec![0u8; 64 << 20];
+        ram[0x0080_0010] = 0x5A;
+        let memory = Memory { regions: vec![(MEMORY_SYSTEM_RAM, Region { ptr: ram.as_mut_ptr(), len: ram.len() })], maps: Vec::new() };
+        let r = map_memory(Console::Psp, &memory).unwrap();
+        let mut b = [0u8; 1];
+        unsafe {
+            assert_eq!(ffi::rc_libretro_memory_read(&r, 0x0080_0010, b.as_mut_ptr(), 1), 1);
+        }
+        assert_eq!(b[0], 0x5A);
     }
 
     #[test]
