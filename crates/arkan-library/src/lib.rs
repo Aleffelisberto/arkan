@@ -7,13 +7,14 @@
 //! - [`materialize`] extrai o jogo de um `.zip` para a pasta de cache quando o
 //!   core precisa de um arquivo de verdade no disco.
 
+pub mod compat;
 mod disc;
 mod sevenz;
 pub mod controls;
 pub mod game_settings;
 pub use game_settings::GameSettings;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -33,7 +34,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Console {
     #[serde(rename = "SNES")]
     Snes,
@@ -255,6 +256,18 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
     };
     let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Some(make_game(id, stem_of(&fname), console, path, None, size)))
+}
+
+/// Código do disco (ex.: "SLUS-20743") de uma imagem .iso, .cue ou .chd já no disco.
+pub fn disc_serial(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    let disc = match ext.as_str() {
+        "iso" => disc::read_iso(path),
+        "cue" => disc::read_cue(path),
+        "chd" => disc::read_chd(path),
+        _ => None,
+    };
+    disc.and_then(|d| d.serial)
 }
 
 /// Disco de PlayStation dentro de um .zip (.cue + .bin, .iso, .chd). O mesmo formato serve

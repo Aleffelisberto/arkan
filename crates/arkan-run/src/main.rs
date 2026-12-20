@@ -249,7 +249,18 @@ fn main() -> Result<()> {
     let mut options: Vec<(String, String)> = core_options(&core_file).iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     // Resolução interna (do jogo, ou a geral do console), no passo que o core aceita.
     let console = console_of(&core_file);
-    let res = console.map_or(1, |c| normalize_resolution(c, game.resolution.unwrap_or(video.resolution(c))));
+    // Ajuste de compatibilidade da lista do Arkan (compat/jogos.toml): pelo código do disco ou
+    // pelo nome. O jogador pode desligá-lo neste jogo (menu do jogo ou hub).
+    let serial = match console {
+        Some(Console::Ps1 | Console::Ps2) => rom.as_deref().and_then(arkan_library::disc_serial),
+        _ => None,
+    };
+    let fix = console.and_then(|c| arkan_library::compat::find(c, serial.as_deref(), &stem));
+    let fix_on = fix.filter(|_| game.compat != Some(false));
+    if let Some(f) = fix_on {
+        eprintln!("ajuste de compatibilidade: {} ({})", f.fix, f.title);
+    }
+    let res = console.map_or(1, |c| fixed_resolution(c, fix_on, &game, &video));
     if console == Some(Console::Ps1) && res > 1 {
         // Acima da nativa o PS1 desenha pela GPU (Vulkan; no macOS, via MoltenVK): o software
         // só desenha em 1×. PGXP corrige a geometria (polígonos tremendo, texturas tortas), o
@@ -301,10 +312,11 @@ fn main() -> Result<()> {
         if game.widescreen.unwrap_or(video.widescreen) {
             options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
         }
-        for (k, v) in arkan_library::game_settings::builtin_options(&stem) {
-            options.retain(|(ok, _)| ok != k);
-            options.push((k.to_string(), v.to_string()));
-        }
+    }
+    // por cima do que o Arkan escolheu; as opções que o jogador pôs no jogo valem por cima dele
+    for (k, v) in fix_on.map(|f| &f.options).into_iter().flatten() {
+        options.retain(|(ok, _)| ok != k);
+        options.push((k.clone(), v.clone()));
     }
     for (k, v) in &game.options {
         options.retain(|(ok, _)| ok != k);
@@ -346,7 +358,7 @@ fn main() -> Result<()> {
         return headless(core, frames, &dirs.saves.join(format!("{stem}.ppm")), resume.as_deref());
     }
 
-    let mut app = App::new(core, stem, dirs, args.data.clone(), video, game);
+    let mut app = App::new(core, stem, dirs, args.data.clone(), video, game, fix);
     app.window_geom = args.window;
     // aberto pelo app: tela cheia segue a janela do hub, não a última escolha guardada
     if let Some(g) = args.window {
@@ -566,6 +578,8 @@ struct App {
     is_3d: bool,
     /// ajustes só deste jogo (`games/<jogo>.json`)
     game: arkan_library::GameSettings,
+    /// ajuste de compatibilidade da lista do Arkan para este jogo (ligado ou não: `game.compat`)
+    fix: Option<&'static arkan_library::compat::Fix>,
     /// sair e reabrir no mesmo ponto (ajuste que o core só lê ao carregar)
     restart: bool,
     /// Saves de saída já gravados (o `quit` e o `exiting` podem rodar os dois).
@@ -596,7 +610,15 @@ fn autosave_every() -> Duration {
 }
 
 impl App {
-    fn new(core: Core, stem: String, dirs: Dirs, data: PathBuf, video: arkan_library::Video, game: arkan_library::GameSettings) -> Self {
+    fn new(
+        core: Core,
+        stem: String,
+        dirs: Dirs,
+        data: PathBuf,
+        video: arkan_library::Video,
+        game: arkan_library::GameSettings,
+        fix: Option<&'static arkan_library::compat::Fix>,
+    ) -> Self {
         // N64: as setas e o analógico esquerdo controlam o analógico do console.
         // PS2: analógicos e direcional separados (DualShock 2).
         let name = core.info().name.to_lowercase();
@@ -643,6 +665,7 @@ impl App {
             console: console_of(&name),
             is_3d: ["ps2", "pcsx2", "swanstation", "duckstation", "beetle psx", "mednafen psx", "n64", "mupen"].iter().any(|k| name.contains(k)),
             game,
+            fix,
             restart: false,
             exit_saved: false,
             auto_rotated: false,
@@ -928,15 +951,16 @@ impl App {
     fn items(&self) -> Vec<Item> {
         let state = std::fs::metadata(self.state_path()).and_then(|m| m.modified()).ok();
         let mut items = vec![
-            Item { action: Action::Resume, label: "Continuar", value: String::new(), enabled: true },
-            Item { action: Action::Save, label: "Salvar estado", value: "slot 1".into(), enabled: true },
+            Item { action: Action::Resume, label: "Continuar", value: String::new(), enabled: true, note: None },
+            Item { action: Action::Save, label: "Salvar estado", value: "slot 1".into(), enabled: true, note: None },
             Item {
                 action: Action::Load,
                 label: "Carregar estado",
                 value: state.map(|t| ago(t.elapsed().unwrap_or_default())).unwrap_or_else(|| "vazio".into()),
                 enabled: state.is_some(),
+                note: None,
             },
-            Item { action: Action::Reset, label: "Reiniciar o jogo", value: String::new(), enabled: true },
+            Item { action: Action::Reset, label: "Reiniciar o jogo", value: String::new(), enabled: true, note: None },
         ];
         // conquistas: só com a sessão do RetroAchievements ativa
         if self.cheevos.is_some() {
@@ -944,11 +968,11 @@ impl App {
                 Some(p) => format!("{} de {}", p.unlocked(), p.achievements.len()),
                 None => "carregando".into(),
             };
-            items.push(Item { action: Action::Cheevos, label: "Conquistas", value, enabled: self.cheevo_progress.is_some() });
+            items.push(Item { action: Action::Cheevos, label: "Conquistas", value, enabled: self.cheevo_progress.is_some(), note: None });
         }
         items.extend([
-            Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true },
-            Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true },
+            Item { action: Action::Scanlines, label: "Scanlines", value: (if self.scanlines { "ligadas" } else { "desligadas" }).into(), enabled: true, note: None },
+            Item { action: Action::Fullscreen, label: "Tela cheia", value: (if self.video.fullscreen { "ligada" } else { "desligada" }).into(), enabled: true, note: None },
         ]);
         if self.is_3d {
             items.push(Item {
@@ -956,33 +980,42 @@ impl App {
                 label: "Imagem",
                 value: (if self.video.sharp_3d { "nítida (bicúbico)" } else { "pixel cru" }).into(),
                 enabled: true,
+                note: None,
             });
         }
         if self.is_3d {
-            items.push(Item { action: Action::PostFx, label: "Realce", value: self.video.postfx.label().into(), enabled: true });
+            items.push(Item { action: Action::PostFx, label: "Realce", value: self.video.postfx.label().into(), enabled: true, note: None });
         }
         if self.console == Some(Console::Ps2) {
             let v = if self.video.ps2_enhanced { "nítidas (16×)" } else { "originais" };
-            items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true });
+            items.push(Item { action: Action::Ps2Quality, label: "Texturas", value: v.into(), enabled: true, note: None });
             let v = if self.video.ps2_bios_intro { "mostrar" } else { "pular" };
-            items.push(Item { action: Action::Ps2Intro, label: "Abertura do PS2", value: v.into(), enabled: true });
+            items.push(Item { action: Action::Ps2Intro, label: "Abertura do PS2", value: v.into(), enabled: true, note: None });
         }
         if let Some(f) = self.console.and_then(|c| self.video.filter(c)) {
-            items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true });
+            items.push(Item { action: Action::Filter, label: "Filtro", value: f.label().into(), enabled: true, note: None });
         }
         if self.console == Some(Console::Gba) {
             let v = if self.video.gba_color { "como no aparelho" } else { "cruas" };
-            items.push(Item { action: Action::GbaColor, label: "Cores", value: v.into(), enabled: true });
+            items.push(Item { action: Action::GbaColor, label: "Cores", value: v.into(), enabled: true, note: None });
         }
         if matches!(self.console, Some(Console::Ps1 | Console::Ps2 | Console::N64)) {
             let v = if self.video.rumble { "ligada" } else { "desligada" };
-            items.push(Item { action: Action::Rumble, label: "Vibração", value: v.into(), enabled: true });
+            items.push(Item { action: Action::Rumble, label: "Vibração", value: v.into(), enabled: true, note: None });
         }
         // trocar reabre o jogo no mesmo ponto: só depois que dá para gravar o estado
         let ready = self.frames > min_frames_before_state(&self.core).max(60) && !self.pending_resume;
         if let Some(c) = self.console.filter(|c| !resolution_steps(*c).is_empty()) {
             let res = self.resolution(c);
-            items.push(Item { action: Action::Resolution, label: "Resolução", value: resolution_label(c, res).into(), enabled: ready });
+            // travada pelo ajuste de compatibilidade: mostra o valor real e não muda
+            let locked = self.fix_on().is_some_and(|f| f.resolution.is_some());
+            items.push(Item {
+                action: Action::Resolution,
+                label: "Resolução",
+                value: if locked { format!("{} (fixa neste jogo)", resolution_label(c, res)) } else { resolution_label(c, res).into() },
+                enabled: ready && !locked,
+                note: None,
+            });
         }
         if self.console == Some(Console::Ps2) {
             let ws = self.game.widescreen.unwrap_or(self.video.widescreen);
@@ -991,15 +1024,36 @@ impl App {
                 label: "Widescreen 16:9",
                 value: (if ws { "ligado" } else { "desligado" }).into(),
                 enabled: ready,
+                note: None,
             });
         }
-        items.push(Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true });
+        if let Some(f) = self.fix {
+            let on = self.game.compat != Some(false);
+            let mut note = f.reason.clone();
+            if let Some(url) = &f.issue {
+                note.push_str(&format!(" Bug: {}", url.trim_start_matches("https://")));
+            }
+            note.push_str(if on { " Enter desliga (reabre o jogo)." } else { " Enter liga de novo (reabre o jogo)." });
+            items.push(Item {
+                action: Action::Compat,
+                label: "Ajuste automático",
+                value: if on { f.fix.clone() } else { "desligado".into() },
+                enabled: ready,
+                note: Some(note),
+            });
+        }
+        items.push(Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true, note: None });
         items
     }
 
-    /// Resolução interna em uso: a do jogo, ou a geral do console.
+    /// Resolução interna em uso: a fixa do ajuste de compatibilidade, a do jogo, ou a geral do console.
     fn resolution(&self, c: Console) -> u32 {
-        normalize_resolution(c, self.game.resolution.unwrap_or(self.video.resolution(c)))
+        fixed_resolution(c, self.fix_on(), &self.game, &self.video)
+    }
+
+    /// Ajuste de compatibilidade, se o jogador não o desligou neste jogo.
+    fn fix_on(&self) -> Option<&'static arkan_library::compat::Fix> {
+        self.fix.filter(|_| self.game.compat != Some(false))
     }
 
     /// Grava os ajustes deste jogo e reabre no mesmo ponto.
@@ -1144,6 +1198,12 @@ impl App {
             Action::Widescreen => {
                 self.game.widescreen = Some(!self.game.widescreen.unwrap_or(self.video.widescreen));
                 self.apply_game_settings("widescreen", el);
+            }
+            Action::Compat => {
+                let on = self.game.compat != Some(false);
+                // ligado é o normal: volta a None para o arquivo do jogo não guardar nada
+                self.game.compat = if on { Some(false) } else { None };
+                self.apply_game_settings(if on { "ajuste automático desligado" } else { "ajuste automático ligado" }, el);
             }
             Action::Quit => self.quit(el),
         }
@@ -1569,6 +1629,12 @@ impl ApplicationHandler for App {
 }
 
 /// Nome da resolução interna (a maioria dos jogos de PS2 desenha 448 linhas; os de PS1, 240).
+/// Resolução interna em uso: a fixa do ajuste de compatibilidade (ligado), a do jogo, ou a
+/// geral do console, no passo que o core aceita.
+fn fixed_resolution(c: Console, fix: Option<&arkan_library::compat::Fix>, game: &arkan_library::GameSettings, video: &arkan_library::Video) -> u32 {
+    normalize_resolution(c, fix.and_then(|f| f.resolution).or(game.resolution).unwrap_or(video.resolution(c)))
+}
+
 fn resolution_label(c: Console, r: u32) -> &'static str {
     match (c, r) {
         (Console::Ps2, 8) => "8× · muito pesado",

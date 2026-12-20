@@ -418,6 +418,13 @@
   }
   // widescreen do jogo: o geral (ajustes de vídeo) até o jogo ter o seu
   const wideOn = (g: Game) => g.settings.widescreen ?? st?.video.widescreen ?? false
+  // resolução fixa pelo ajuste automático (ligado) deste jogo
+  let compatFocus = $state(false)
+  const fixedRes = (g: Game) => (g.compat?.on ? g.compat.resolution : null)
+  async function toggleCompat(g: Game) {
+    snd('ok')
+    await act(() => api.setGame(g.id, { compat: !g.compat?.on }))
+  }
   async function toggleWide(g: Game) {
     snd('ok')
     await act(() => api.setGame(g.id, { widescreen: !wideOn(g) }))
@@ -878,7 +885,10 @@
                   <span class:ok={selGame.cheevos.unlocked > 0}>{selGame.cheevos.unlocked} de {selGame.cheevos.total}</span>
                 </button>
               {/if}
-              {#if resSteps(selGame.console).length}
+              {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
+                <!-- travada pelo ajuste automático: mostra a real e não muda -->
+                <div class="chk"><span>Resolução</span><span>{resLabel(fixedRes(selGame)!)} · fixa neste jogo</span></div>
+              {:else if resSteps(selGame.console).length}
                 <button class="chk set" data-f onclick={() => cycleRes(selGame!)}>
                   <span>Resolução</span>
                   <span class:ok={selGame.settings.resolution != null}>{selGame.settings.resolution != null ? `${resLabel(selGame.settings.resolution)} neste jogo` : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
@@ -888,6 +898,13 @@
                 <button class="chk set" data-f onclick={() => toggleWide(selGame!)}>
                   <span>Widescreen 16:9</span>
                   <span class:ok={wideOn(selGame)}>{wideOn(selGame) ? 'ligado' : 'desligado'}</span>
+                </button>
+              {/if}
+              {#if selGame.compat}
+                <!-- o motivo aparece no rodapé enquanto a linha está selecionada (no cartão não cabe) -->
+                <button class="chk set" data-f onclick={() => toggleCompat(selGame!)} onfocus={() => (compatFocus = true)} onblur={() => (compatFocus = false)}>
+                  <span>Ajuste automático</span>
+                  <span class:ok={selGame.compat.on}>{selGame.compat.on ? selGame.compat.fix : 'desligado'}</span>
                 </button>
               {/if}
               {#if !resSteps(selGame.console).length}
@@ -905,6 +922,13 @@
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
       {/if}
 
+      {#if compatFocus && selGame?.compat}
+        <div class="compat-note">
+          <b>Ajuste automático{selGame.compat.on ? '' : ' (desligado)'}:</b> {selGame.compat.reason}
+          {#if selGame.compat.issue}<span class="bug">Bug: {selGame.compat.issue.replace(/^https?:\/\//, '')}</span>{/if}
+          <span class="bug">Enter {selGame.compat.on ? 'desliga' : 'liga'} neste jogo.</span>
+        </div>
+      {/if}
       {@render hintbar()}
     </section>
 
