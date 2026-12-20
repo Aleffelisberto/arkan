@@ -90,10 +90,12 @@ Diagnóstico do runtime: `arkan-run --core <core> --probe`, `--options` (opçõe
 1. Edite `apps/hub/src/App.svelte` e `apps/hub/src/app.css`.
 2. Toda tela precisa funcionar com **controle, teclado e mouse**. Elementos focáveis levam
    `data-f`; a navegação por direcional anda entre eles.
-3. Texto para o jogador em português do Brasil, simples e sem jargão (nada de ".chd",
+3. Pense como console: nada de diálogos do sistema (Finder, alertas) no caminho principal,
+   e todo lugar tem volta pelo controle (B). Veja "Modo console" em `docs/decisoes.md`.
+4. Texto para o jogador em português do Brasil, simples e sem jargão (nada de ".chd",
    "core" ou "subpasta" em tela principal).
-4. A tela é desenhada em 1280×720 e escalada; confira nesse tamanho.
-5. `cd apps/hub && npm run check && npm run build`.
+5. A tela é desenhada em 1280×720 e escalada; confira nesse tamanho.
+6. `cd apps/hub && npm run check && npm run build`.
 
 ### Nova rota no servidor
 

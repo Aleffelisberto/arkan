@@ -1,7 +1,7 @@
 //! Menu do Arkan durante o jogo: painel lateral que pausa o jogo (como no protótipo).
 
 use crate::overlay::{Canvas, Fonts, Rgba, Weight, BLACK, DIM, RED, WHITE};
-use crate::battery::{Battery, LOW};
+use arkan_library::battery::{Battery, Pad, LOW};
 use arkan_cheevos::GameProgress;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +32,8 @@ pub enum Action {
     Widescreen,
     /// lista de conquistas do RetroAchievements deste jogo
     Cheevos,
+    /// lista de atalhos do controle e do teclado
+    Shortcuts,
     /// liga/desliga o ajuste de compatibilidade da lista do Arkan (reabre o jogo no mesmo ponto)
     Compat,
     Quit,
@@ -81,7 +83,7 @@ fn hint_keys(pad: bool) -> (&'static str, &'static str) {
 }
 
 #[allow(clippy::too_many_arguments)] // tudo o que o painel mostra; agrupar num struct só esconderia isso
-pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], sel: usize, pad_keys: bool, bat: Option<Battery>) {
+pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], sel: usize, pad_keys: bool, bat: Option<Battery>, pads: &[Pad]) {
     let (w, h) = (c.w as f32, c.h as f32);
     c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 110]);
 
@@ -101,6 +103,17 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
     for line in f.wrap(Weight::Medium, 19.0 * s, title, inner, 2) {
         c.text(f, Weight::Medium, 19.0 * s, x0 + pad, y, WHITE, &line);
         y += 24.0 * s;
+    }
+    // controles embaixo do título, um por linha, numerados quando há mais de um: com o nome,
+    // dá para saber qual é qual
+    if !pads.is_empty() {
+        y += 2.0 * s;
+        let many = pads.len() > 1;
+        for (i, p) in pads.iter().take(4).enumerate() {
+            pad_row(c, f, s, x0 + pad, w - pad, y, p, many.then_some(i + 1));
+            y += 18.0 * s;
+        }
+        y -= 4.0 * s;
     }
     y += 16.0 * s;
 
@@ -163,7 +176,8 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
 /// Aviso curto no canto inferior esquerdo ("Estado salvo").
 /// Bateria no canto do menu: ícone com o nível e a porcentagem, alinhados à direita em `right`.
 /// Fica vermelha quando está fraca e fora da tomada; verde na tomada.
-fn battery(c: &mut Canvas, f: &mut Fonts, s: f32, right: f32, base: f32, b: Battery) {
+/// Devolve onde o desenho começa, à esquerda.
+fn battery(c: &mut Canvas, f: &mut Fonts, s: f32, right: f32, base: f32, b: Battery) -> f32 {
     let low = !b.plugged && b.pct <= LOW;
     let col = if low { RED } else { DIM };
     let label = if b.plugged { format!("{}% · na tomada", b.pct) } else { format!("{}%", b.pct) };
@@ -180,6 +194,123 @@ fn battery(c: &mut Canvas, f: &mut Fonts, s: f32, right: f32, base: f32, b: Batt
     let fill = (bw - 4.0 * t) * (b.pct.min(100) as f32 / 100.0).max(0.08);
     let fc = if low { RED } else if b.plugged { GREEN } else { WHITE };
     c.rect(x + 2.0 * t, y + 2.0 * t, fill, bh - 4.0 * t, 1.0 * s, fc);
+    x
+}
+
+/// Um controle numa linha: o desenho (verde no cabo, vermelho fraco), o número e o nome à
+/// esquerda; a carga à direita ("80%", ou "com fio" sem bateria).
+#[allow(clippy::too_many_arguments)]
+fn pad_row(c: &mut Canvas, f: &mut Fonts, s: f32, x: f32, right: f32, base: f32, p: &Pad, n: Option<usize>) {
+    let col = if p.low() { RED } else { DIM };
+    let fs = 11.5 * s;
+    let (gw, gh) = (PAD_GW * s, 11.0 * s);
+    let y = base - fs * 0.36 - gh / 2.0;
+    let gc = if p.low() { RED } else if p.plugged { GREEN } else { col };
+    // corpo arredondado com duas "alças" e os dois botões vazados
+    c.rect(x, y, gw, gh * 0.8, gh * 0.4, gc);
+    c.rect(x + 1.0 * s, y + gh * 0.4, gw * 0.32, gh * 0.6, gh * 0.3, gc);
+    c.rect(x + gw - 1.0 * s - gw * 0.32, y + gh * 0.4, gw * 0.32, gh * 0.6, gh * 0.3, gc);
+    let d = 2.6 * s;
+    c.rect(x + gw * 0.25 - d / 2.0, y + gh * 0.4 - d / 2.0, d, d, d / 2.0, [12, 12, 16, 255]);
+    c.rect(x + gw * 0.75 - d / 2.0, y + gh * 0.4 - d / 2.0, d, d, d / 2.0, [12, 12, 16, 255]);
+    let charge = match p.pct {
+        Some(n) => format!("{n}%"),
+        None => "com fio".to_string(),
+    };
+    let cw = f.measure(Weight::Medium, fs, &charge);
+    c.text(f, Weight::Medium, fs, right - cw, base, col, &charge);
+    let label = match n {
+        Some(n) => format!("{n} · {}", p.name),
+        None => p.name.clone(),
+    };
+    let lx = x + gw + 8.0 * s;
+    let room = right - cw - 12.0 * s - lx;
+    let label = f.wrap(Weight::Regular, fs, &label, room, 1).into_iter().next().unwrap_or_default();
+    c.text(f, Weight::Regular, fs, lx, base, [255, 255, 255, 170], &label);
+}
+
+/// Largura do desenho do controle (sem a escala).
+const PAD_GW: f32 = 18.0;
+
+/// Atalhos por cima de tudo: controle e teclado lado a lado, o que está em uso primeiro.
+pub fn draw_shortcuts(c: &mut Canvas, f: &mut Fonts, s: f32, pad_first: bool) {
+    // no Windows o botão central não chega ao jogo (fica com o sistema): Start + Select primeiro
+    const PAD: &[(&str, &str)] = if cfg!(windows) {
+        &[
+            ("Start + Select", "abre o menu"),
+            ("Select + RB", "salva o estado"),
+            ("Select + LB", "carrega o estado"),
+            ("Select + Y", "tela cheia"),
+        ]
+    } else {
+        &[
+            ("Botão central", "abre o menu"),
+            ("Segurar o botão central", "mostra estes atalhos"),
+            ("Start + Select", "abre o menu"),
+            ("Select + RB", "salva o estado"),
+            ("Select + LB", "carrega o estado"),
+            ("Select + Y", "tela cheia"),
+        ]
+    };
+    const KEYS: &[(&str, &str)] = &[
+        ("Esc", "abre o menu"),
+        ("F1", "mostra estes atalhos"),
+        ("F2", "salva o estado"),
+        ("F4", "carrega o estado"),
+        ("F11", "tela cheia"),
+        ("F3", "scanlines"),
+        ("F5", "reinicia o jogo"),
+    ];
+    let (w, h) = (c.w as f32, c.h as f32);
+    c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 170]);
+    let cols = if pad_first { [("CONTROLE", PAD), ("TECLADO", KEYS)] } else { [("TECLADO", KEYS), ("CONTROLE", PAD)] };
+    let (cw, gap) = ((300.0 * s).min(w * 0.4), 40.0 * s);
+    let row = 34.0 * s;
+    let bw = cw * 2.0 + gap + 64.0 * s;
+    let bh = 96.0 * s + row * 7.0 + 20.0 * s;
+    let (bx, by) = ((w - bw) / 2.0, (h - bh) / 2.0);
+    c.rect(bx, by, bw, bh, 18.0 * s, [16, 16, 22, 245]);
+    c.text(f, Weight::Medium, 22.0 * s, bx + 32.0 * s, by + 48.0 * s, WHITE, "Atalhos");
+    let close = if pad_first { "B fecha" } else { "Esc fecha" };
+    let cs = 11.5 * s;
+    let cwid = f.measure(Weight::Regular, cs, close);
+    c.text(f, Weight::Regular, cs, bx + bw - 32.0 * s - cwid, by + 46.0 * s, [255, 255, 255, 120], close);
+    for (i, (name, list)) in cols.iter().enumerate() {
+        let x = bx + 32.0 * s + i as f32 * (cw + gap);
+        let mut y = by + 84.0 * s;
+        c.text(f, Weight::Medium, 11.0 * s, x, y, DIM, name);
+        y += 26.0 * s;
+        for (k, what) in list.iter() {
+            let ks = 12.5 * s;
+            let kw = f.measure(Weight::Medium, ks, k) + 16.0 * s;
+            c.rect(x, y - ks - 4.0 * s, kw, ks + 11.0 * s, 6.0 * s, [255, 255, 255, 30]);
+            c.text(f, Weight::Medium, ks, x + 8.0 * s, y, WHITE, k);
+            c.text(f, Weight::Regular, ks, x + kw + 10.0 * s, y, [255, 255, 255, 170], what);
+            y += row;
+        }
+    }
+}
+
+/// Controle desconectado no meio do jogo: pausa e pede para reconectar.
+pub fn draw_pad_lost(c: &mut Canvas, f: &mut Fonts, s: f32, back: bool) {
+    let (w, h) = (c.w as f32, c.h as f32);
+    c.rect(0.0, 0.0, w, h, 0.0, [0, 0, 0, 190]);
+    let (title, line) = if back {
+        ("Controle conectado", "Aperte A para voltar ao jogo.")
+    } else {
+        ("Controle desconectado", "O jogo está pausado. Ligue o controle de novo e aperte A (ou Enter no teclado).")
+    };
+    let ts = 26.0 * s;
+    let tw = f.measure(Weight::Medium, ts, title);
+    c.text(f, Weight::Medium, ts, (w - tw) / 2.0, h / 2.0 - 6.0 * s, WHITE, title);
+    let ls = 14.0 * s;
+    let lines = f.wrap(Weight::Regular, ls, line, (520.0 * s).min(w * 0.8), 3);
+    let mut y = h / 2.0 + 30.0 * s;
+    for l in lines {
+        let lw = f.measure(Weight::Regular, ls, &l);
+        c.text(f, Weight::Regular, ls, (w - lw) / 2.0, y, [255, 255, 255, 180], &l);
+        y += 20.0 * s;
+    }
 }
 
 const GREEN: Rgba = [126, 224, 138, 255];

@@ -19,6 +19,84 @@ pub enum Event {
     Button(Button, bool),
     /// Eixos como no gilrs: -1..1, y positivo para cima.
     Axis(Axis, f32),
+    /// A carga mudou.
+    Power(Power),
+}
+
+/// Carga de um controle, do jeito que cada sistema conta. `pct` falta quando só se sabe que
+/// está ligado no cabo (controle com fio, sem bateria, ou um que não diz a carga).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Power {
+    pub pct: Option<u8>,
+    /// Ligado no cabo: carregando, carregado ou com fio.
+    pub plugged: bool,
+}
+
+impl Power {
+    /// O que o gilrs sabe (Linux e Windows; no macOS ele não sabe nada).
+    pub fn from_gilrs(p: gilrs::PowerInfo) -> Option<Power> {
+        use gilrs::PowerInfo::*;
+        match p {
+            Unknown => None,
+            Wired => Some(Power { pct: None, plugged: true }),
+            Discharging(n) => Some(Power { pct: Some(n.min(100)), plugged: false }),
+            Charging(n) => Some(Power { pct: Some(n.min(100)), plugged: true }),
+            Charged => Some(Power { pct: Some(100), plugged: true }),
+        }
+    }
+}
+
+/// Nome curto de um controle, do nome que o sistema dá: sem "Wireless Controller" e afins, que
+/// todos têm e só ocupam espaço. O controle de PS4 se chama só "Wireless Controller".
+pub fn short_name(n: &str) -> String {
+    let n = n.trim();
+    let lower = n.to_lowercase();
+    if lower == "wireless controller" || lower.contains("dualshock") {
+        return "DualShock 4".into();
+    }
+    if lower.contains("dualsense") {
+        return "DualSense".into();
+    }
+    if lower.contains("xbox") {
+        return "Xbox".into();
+    }
+    if lower == "pro controller" {
+        return "Pro Controller".into();
+    }
+    let mut s = n.to_string();
+    for suffix in [" Wireless Controller", " Wireless Gamepad", " Controller", " Gamepad"] {
+        if s.len() > suffix.len() && s.to_lowercase().ends_with(&suffix.to_lowercase()) {
+            s.truncate(s.len() - suffix.len());
+            break;
+        }
+    }
+    if s.is_empty() { "Controle".into() } else { s }
+}
+
+/// Carga dos controles que o macOS conhece (Xbox, DualSense, Pro Controller pelo Bluetooth),
+/// pelo nome. Vazio nos outros sistemas, onde o gilrs já diz (`Power::from_gilrs`).
+///
+/// Chamar na thread principal, como `claim_system_buttons`.
+pub fn system_power() -> Vec<(String, Power)> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_game_controller::{GCController, GCDevice, GCDeviceBatteryState};
+        let mut v = Vec::new();
+        for c in GCController::controllers().iter() {
+            let Some(b) = c.battery() else { continue };
+            let state = b.batteryState();
+            if state == GCDeviceBatteryState::Unknown {
+                continue;
+            }
+            let pct = (b.batteryLevel().clamp(0.0, 1.0) * 100.0).round() as u8;
+            let plugged = state == GCDeviceBatteryState::Charging || state == GCDeviceBatteryState::Full;
+            let name = c.vendorName().map(|n| n.to_string()).unwrap_or_else(|| "Controle".into());
+            v.push((name, Power { pct: Some(pct), plugged }));
+        }
+        v
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
 }
 
 const NINTENDO: u16 = 0x057e;
@@ -186,6 +264,14 @@ struct Decoder {
     /// GameSir no modo Switch: botões pelo nome do Xbox (ver `by_label`). Os analógicos seguem
     /// o Pro Controller (medido no God of War: para cima sai positivo, como no original)
     xbox_labels: bool,
+    power: Option<Power>,
+}
+
+/// Carga no byte 2 do relatório 0x30: nível de 0 a 8 nos 4 bits de cima (o último deles diz
+/// "carregando"); nos de baixo, o bit 0 diz que há energia pelo cabo.
+fn power(b: u8) -> Power {
+    let level = (b >> 5).min(4);
+    Power { pct: Some(level * 25), plugged: b & 0x10 != 0 || b & 0x01 != 0 }
 }
 
 impl Decoder {
@@ -193,6 +279,11 @@ impl Decoder {
         // 0x30: estado completo; 0x21: resposta a subcomando, com o mesmo estado na frente
         if r.len() < 12 || !matches!(r[0], 0x30 | 0x21) {
             return;
+        }
+        let p = power(r[2]);
+        if self.power != Some(p) {
+            self.power = Some(p);
+            out.push(Event::Power(p));
         }
         for (byte, bit, b) in BUTTONS {
             let (old, new) = (self.buttons[byte - 3] & bit != 0, r[byte] & bit != 0);
@@ -362,6 +453,10 @@ mod tests {
         let mut d = Decoder::default();
         let mut out = Vec::new();
         d.feed(&IDLE, &mut out);
+        // só a carga, que é dita uma vez
+        assert_eq!(out, vec![Event::Power(Power { pct: Some(100), plugged: true })]);
+        out.clear();
+        d.feed(&IDLE, &mut out);
         assert!(out.is_empty(), "{out:?}");
         // o contador muda a cada relatório e não pode virar botão
         let mut next = IDLE;
@@ -401,6 +496,7 @@ mod tests {
         let mut r = IDLE;
         r[3] = 0x08 | 0x01; // A e Y da Nintendo
         d.feed(&r, &mut out);
+        out.retain(|e| !matches!(e, Event::Power(_)));
         assert_eq!(out, vec![Event::Button(Button::North, true), Event::Button(Button::South, true)]);
         // os analógicos não mudam: valor cru acima do centro é "para cima", como no Pro Controller
         out.clear();
@@ -410,6 +506,26 @@ mod tests {
         r[8] = (y >> 4) as u8;
         d.feed(&r, &mut out);
         assert!(out.contains(&Event::Axis(Axis::LeftStickY, 1.0)), "{out:?}");
+    }
+
+    #[test]
+    fn short_names() {
+        assert_eq!(short_name("Xbox Wireless Controller"), "Xbox");
+        assert_eq!(short_name("DualSense Wireless Controller"), "DualSense");
+        assert_eq!(short_name("Wireless Controller"), "DualShock 4");
+        assert_eq!(short_name("GameSir (modo Switch)"), "GameSir (modo Switch)");
+        assert_eq!(short_name("8BitDo SN30 Pro Controller"), "8BitDo SN30 Pro");
+        assert_eq!(short_name("Controller"), "Controller");
+    }
+
+    #[test]
+    fn battery_nibble() {
+        // nível 8 carregando, no cabo (o GameSir parado)
+        assert_eq!(power(0x91), Power { pct: Some(100), plugged: true });
+        // nível 4, na bateria
+        assert_eq!(power(0x40), Power { pct: Some(50), plugged: false });
+        // nível 2 carregando
+        assert_eq!(power(0x30), Power { pct: Some(25), plugged: true });
     }
 
     #[test]

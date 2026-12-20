@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { thumb, type Game, type ThumbKind } from './api'
-  import { art } from './art'
+  import { placeholder } from './placeholder'
 
   // fit="box": capa inteira sobre uma cópia desfocada dela mesma (capas não são quadradas).
   // fit="fill": a imagem cobre tudo (fundos e capturas de tela).
@@ -20,7 +20,8 @@
   let failed = $state(false)
   let loaded = $state(false)
   const src = $derived(thumb(game, kind))
-  const fallback = $derived(failed ? art(game.id + (kind === 'Named_Boxarts' ? '' : ':' + kind), w, h) : '')
+  // mesma capa gerada sempre para o mesmo jogo: atualizar o estado não redesenha nem pisca
+  const fallback = $derived(failed ? placeholder(game, kind === 'Named_Boxarts', w, h) : '')
 
   $effect(() => {
     failed = bad.has(src)

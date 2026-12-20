@@ -80,6 +80,12 @@ const SFX = {
   switch: (t: number) => { noise(t, 0.22, { g: 0.07, f: 700, f2: 5000, q: 2 }); tone(t + 0.05, 1046, 0.12, { g: 0.05 }) },
   launch: (t: number) => { noise(t, 0.5, { g: 0.06, f: 300, f2: 6000, q: 1.5 }); [0, 4, 7, 12].forEach((n, i) => tone(t + 0.08 + i * 0.06, mf(72 + n), 0.5, { type: 'triangle', g: 0.05 })) },
   found: (t: number) => [0, 4, 7, 12].forEach((n, i) => tone(t + i * 0.07, mf(84 + n), 0.35, { g: 0.06 })),
+  // abertura: um sopro que sobe e um acorde aberto que fica soando, como um console ligando
+  boot: (t: number) => {
+    noise(t, 0.9, { g: 0.05, f: 200, f2: 4000, q: 1.2 })
+    ;[0, 7, 12, 16, 19].forEach((n, i) => tone(t + 0.35 + i * 0.09, mf(60 + n), 1.8, { g: 0.045, a: 0.02 }))
+    tone(t + 0.95, mf(96), 1.2, { g: 0.02, a: 0.01 })
+  },
   error: (t: number) => { tone(t, 220, 0.14, { type: 'square', g: 0.04 }); tone(t + 0.12, 180, 0.2, { type: 'square', g: 0.04 }) },
 }
 export type Sfx = keyof typeof SFX

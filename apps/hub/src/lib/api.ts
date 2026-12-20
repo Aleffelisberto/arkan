@@ -106,6 +106,10 @@ export interface State {
   sync: SyncState
   video: Video
   data_dir: string
+  /** bateria do computador; null em desktop */
+  battery: { pct: number; plugged: boolean } | null
+  /** carga de cada controle que diz a sua; `pct` nulo é controle com fio */
+  pads?: PadPower[]
   version: string
   ra: { username: string; score: number } | null
   cores: Record<Console, boolean>
@@ -147,11 +151,28 @@ export interface Video {
   rumble: boolean
   /** PS2: widescreen 16:9 nos jogos com patch, se o jogo não tiver o seu ajuste */
   widescreen: boolean
+  /** o app abre em tela cheia ("modo console") */
+  hub_fullscreen: boolean
+  /** minutos parado no hub até a proteção de tela (0: nunca) */
+  screensaver_min: number
+  /** abertura com logo e som ao abrir o Arkan */
+  boot_intro: boolean
 }
 
 export type PostFx = 'off' | 'aa' | 'aacolor'
 
 export type Filter2d = 'pixel' | 'smooth' | 'crt' | 'lcd'
+
+/** Uma pasta no navegador de pastas do hub. */
+export interface Browse {
+  path: string
+  parent: string | null
+  /** pastas dentro desta, com o caminho já montado pelo hub (a barra muda no Windows) */
+  dirs: { name: string; path: string }[]
+  /** arquivos de jogo direto nesta pasta (estimativa pela extensão) */
+  games: number
+  places: { label: string; path: string }[]
+}
 
 export interface Suggestion {
   path: string
@@ -193,7 +214,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     r = await send(path, body)
     if (r.status === 403 && body !== undefined && (await renewToken())) r = await send(path, body)
   } catch {
-    throw new Error('o hub não está respondendo')
+    throw new Error('o Arkan não está respondendo')
   }
   let j: any = null
   try {
@@ -243,6 +264,8 @@ export function watchHubPad(onChange?: () => void) {
 export const api = {
   state: () => call<State>('/api/state'),
   achievements: () => call<Achievements>('/api/achievements'),
+  browse: (path: string) => call<Browse>(`/api/browse?path=${encodeURIComponent(path)}`),
+  power: (action: 'sleep') => call<{ ok: boolean }>('/api/power', { action }),
   pickFolder: () => call<{ path: string | null }>('/api/pick', {}),
   suggest: () => call<Suggestion[]>('/api/suggest'),
   addFolder: (path: string) => call<{ found: number; new: string[]; state: State }>('/api/folders', { path }),
@@ -294,3 +317,9 @@ export function size(b: number): string {
   if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB`
   return `${(b / 1024 / 1024 / 1024).toFixed(2).replace('.', ',')} GB`
 }
+
+/** Carga de um controle: `pct` nulo é controle com fio (sem bateria). */
+export type PadPower = { name: string; pct: number | null; plugged: boolean }
+
+/** Caminho com a pasta pessoal trocada por "~" (Mac, Linux e Windows), para caber na tela. */
+export const tilde = (p: string) => p.replace(/^(\/(Users|home)\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, '~')

@@ -357,9 +357,71 @@ Registro das decisões tomadas antes do código, para consulta.
   e uma forma que lembram o console (sem logos), o nome por extenso, o ano e um botão para
   adicionar jogos dele.
 - **Bateria no menu do jogo:** o `arkan-run` lê a bateria a cada minuto (`pmset` no Mac,
-  `/sys/class/power_supply` no Linux), mostra no canto do menu e avisa uma vez ao passar de
+  `/sys/class/power_supply` no Linux, `GetSystemPowerStatus` no Windows), mostra no canto do menu e avisa uma vez ao passar de
   20% e de 10% fora da tomada. Sem bateria (desktop), não mostra nada.
 - **Tela cheia pelo controle:** Select + Y (o botão de cima, △ no PlayStation) entra e sai da
   tela cheia, no jogo e no hub. No jogo, o Y do atalho não chega ao console, como o RB/LB dos
   atalhos de estado. No app, a página pede à janela nativa por IPC do WebView (`fullscreen`);
   no navegador, usa a API de tela cheia da página.
+
+## Modo console
+
+O objetivo é que o Arkan pareça um console, não um programa de computador. Referências: Steam
+Deck (segurar o botão Steam mostra os atalhos), Switch e PS5 (menu rápido no botão central,
+energia pelo controle), Playnite (modo tela cheia que nunca leva a um lugar de onde o controle
+não volta) e ES-DE/Batocera (proteção de tela com os jogos, adicionar jogos sem diálogos do
+sistema).
+
+- **Atalhos fáceis de achar:** no jogo, segurar o botão central abre o menu com a lista de
+  atalhos por cima (soltar fecha); também pelo item "Atalhos" do menu e pelo F1. A dica do
+  começo do jogo fala do controle se houver um conectado, e do teclado se não.
+- **Controle desconectado pausa o jogo** com uma tela de "reconecte e aperte A", se ele era o
+  último controle e alguém estava jogando com ele.
+- **Menu rápido no hub:** o botão central (ou Esc na tela inicial) abre um painel com hora,
+  tela cheia, atalhos, ajustes, repouso e sair do Arkan. O Start também abre, porque no
+  Windows o botão central do Xbox fica com o sistema (XInput e Windows.Gaming.Input não o
+  entregam); lá, no jogo, o menu é Start + Select e a dica do começo fala dele. O repouso vai
+  pelo hub (`/api/power`: `pmset sleepnow` no Mac, `systemctl suspend` no Linux, `SetSuspendState`
+  no Windows, que hiberna se a hibernação estiver ligada); sair vai por IPC para o app. Desligar
+  o computador ficou de fora por enquanto.
+- **Fundo das telas internas sem anéis:** o brilho escuro do topo é desenhado num canvas com
+  queda suave e dithering (`lib/smoothbg.ts`); com `radial-gradient`, os poucos tons de um
+  degradê tão escuro viravam anéis.
+- **Abre em tela cheia** por padrão (Ajustes › Sistema), com abertura curta (logo e acorde,
+  qualquer botão pula).
+- **Cursor some no hub** quando a pessoa usa o controle e volta ao mexer o mouse.
+- **Navegador de pastas próprio** (`/api/browse`), que anda com o direcional; o seletor do
+  sistema fica como link para quem usa mouse (AppleScript no Mac, zenity/kdialog no Linux,
+  `FolderBrowserDialog` pelo PowerShell no Windows). O hub devolve o caminho de cada pasta
+  pronto, para a página nunca montar caminho com "/"; no Windows os lugares incluem as letras
+  de disco, e as pastas pessoais vêm do `dirs` (que acha o nome traduzido no Linux).
+- **Tela cheia também fora do Mac:** com "abrir em tela cheia" ligado, a janela de app do
+  Chrome/Edge abre com `--start-fullscreen`. No Windows o Chrome e o Edge são procurados nas
+  pastas de programas (não ficam no PATH).
+- **Proteção de tela:** depois de 5 minutos parado (5, 10, 30 ou nunca), mostra os jogos da
+  biblioteca um por um, com zoom lento; qualquer botão acorda sem disparar nada.
+- **Textos sem cara de computador:** nada de "hub", "janela própria" ou "forçar" na interface.
+- **Capa gerada para jogo sem capa** (`lib/placeholder.ts`): a mídia do console desenhada do
+  zero, sem logos (cartucho no SNES, N64 e GBA, disco no PS1, estojo de DVD no PS2), com uma
+  etiqueta nas cores do console, uma estampa (anéis, listras, pontos ou losangos) e o nome do
+  jogo; no fundo das telas, só a estampa. Tudo sai
+  do id do jogo e fica guardado, então a capa é sempre a mesma. A arte antiga (paisagens do
+  protótipo) ganhava um id novo a cada atualização do estado e piscava, levando o fundo junto.
+- **Abertura mais lenta:** uns 4 s, com o logo esmaecendo e desfocando devagar enquanto o
+  Arkan aparece por trás.
+- **Bateria também no hub,** ao lado do relógio e no menu rápido. A leitura (`battery` em
+  `arkan-library`) é a mesma do menu do jogo; o hub lê no máximo a cada 30 s.
+- **Bateria do controle,** no topo do hub e no menu do jogo (embaixo do título), um controle
+  por linha, com o nome curto ("Xbox", "DualSense", sem o "Wireless Controller" que todos têm,
+  `arkan_pad::short_name`) e numerado quando há mais de um, para saber qual é qual; um ao
+  lado do outro, três já quebravam o topo. A carga vem com a
+  porcentagem, verde no cabo (carregando ou com fio), vermelha abaixo de 20% fora do cabo;
+  "com fio" quando o controle não tem bateria. No jogo, avisa uma vez ao passar de 20% e de 10%.
+  Cada sistema conta de um jeito: no Linux e no Windows, o `power_info` do gilrs (no Windows
+  pelo XInput a carga vem em degraus: 0, 33, 67, 100); no Mac o gilrs não sabe, então vêm do
+  GameController (Xbox, DualSense, Pro Controller) e do relatório do modo Switch (byte 2, em
+  quartos). O GameController só responde num app com janela: no hub, quem lê é o app
+  (`arkan-app`) e entrega à página (`window.arkanPadPower`); no jogo, o `arkan-run` lê junto
+  com a reserva dos botões do sistema. Controle que não diz a carga não aparece.
+- **CI nos três sistemas:** o Windows entrou na matriz (testes, interface e build), porque quase
+  ninguém aqui testa nele na mão.

@@ -18,7 +18,18 @@ pub enum Nav {
     LoadState,
     /// Select + Y (botão de cima, △ no PlayStation): entra ou sai da tela cheia.
     Fullscreen,
+    /// Botão central segurado: mostra a lista de atalhos (até soltar).
+    ShortcutsOn,
+    ShortcutsOff,
+    /// O último controle desconectou (o jogo pausa e pede para reconectar).
+    PadLost,
+    /// Um controle conectou.
+    PadFound,
 }
+
+/// Quanto tempo segurar o botão central para ver os atalhos.
+#[cfg(feature = "gamepad")]
+const HOLD: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Como os direcionais do teclado e do controle chegam ao console.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,6 +72,25 @@ pub struct Input {
     /// Select e Start segurados nesse controle (para os atalhos).
     #[cfg(feature = "gamepad")]
     switch_held: (bool, bool),
+    /// Controle no modo Switch conectado (o arkan-pad não aparece no gilrs).
+    #[cfg(feature = "gamepad")]
+    switch_on: bool,
+    /// Carga do controle no modo Switch (vem no próprio relatório).
+    #[cfg(feature = "gamepad")]
+    switch_power: Option<arkan_pad::Power>,
+    /// Nome dele (o arkan-pad diz ao conectar).
+    #[cfg(feature = "gamepad")]
+    switch_name: String,
+    /// Carga dos controles que o macOS conhece (GameController), lida na thread principal.
+    #[cfg(feature = "gamepad")]
+    system_power: Vec<(String, arkan_pad::Power)>,
+    /// Quando o botão central foi apertado (None: solto) e se já virou "segurado".
+    #[cfg(feature = "gamepad")]
+    mode_at: Option<std::time::Instant>,
+    #[cfg(feature = "gamepad")]
+    mode_long: bool,
+    /// Algum botão do controle foi apertado nesta sessão.
+    pad_used: bool,
     /// Vibração pelo force feedback do gilrs (Linux e Windows; no macOS ele não tem).
     #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
     ff: Option<(gilrs::ff::Effect, (u16, u16))>,
@@ -202,6 +232,19 @@ impl Input {
             #[cfg(feature = "gamepad")]
             switch_held: (false, false),
             #[cfg(feature = "gamepad")]
+            switch_on: false,
+            #[cfg(feature = "gamepad")]
+            switch_power: None,
+            #[cfg(feature = "gamepad")]
+            switch_name: String::new(),
+            #[cfg(feature = "gamepad")]
+            system_power: Vec::new(),
+            #[cfg(feature = "gamepad")]
+            mode_at: None,
+            #[cfg(feature = "gamepad")]
+            mode_long: false,
+            pad_used: false,
+            #[cfg(feature = "gamepad")]
             gilrs: match gilrs::Gilrs::new() {
                 Ok(g) => {
                     for (_, gp) in g.gamepads() {
@@ -310,7 +353,10 @@ impl Input {
                         }
                     }
                     EventType::AxisChanged(a, v, _) => self.pad_axis(a, v),
-                    EventType::Connected => eprintln!("controle conectado: {name}"),
+                    EventType::Connected => {
+                        eprintln!("controle conectado: {name}");
+                        self.nav.push(Nav::PadFound);
+                    }
                     EventType::Disconnected => self.pad_lost(),
                     _ => {}
                 }
@@ -329,14 +375,80 @@ impl Input {
                         self.pad_button(b, on, select, start);
                     }
                     arkan_pad::Event::Axis(a, v) => self.pad_axis(a, v),
-                    arkan_pad::Event::Connected(name) => eprintln!("controle conectado: {name}"),
+                    arkan_pad::Event::Connected(name) => {
+                        eprintln!("controle conectado: {name}");
+                        self.switch_on = true;
+                        self.switch_name = name.clone();
+                        self.nav.push(Nav::PadFound);
+                    }
+                    arkan_pad::Event::Power(p) => self.switch_power = Some(p),
                     arkan_pad::Event::Disconnected => {
                         self.switch_held = (false, false);
+                        self.switch_on = false;
+                        self.switch_power = None;
                         self.pad_lost();
                     }
                 }
             }
+            // botão central ainda apertado depois de HOLD: mostra os atalhos
+            if self.mode_at.is_some_and(|t| t.elapsed() >= HOLD) && !self.mode_long {
+                self.mode_long = true;
+                self.nav.push(Nav::ShortcutsOn);
+            }
         }
+    }
+
+    /// Alguém jogou com o controle nesta sessão (não só deixou ele ligado).
+    pub fn pad_used(&self) -> bool {
+        self.pad_used
+    }
+
+    /// Relê a carga dos controles que o sistema conhece. Na thread principal (macOS), de tempos
+    /// em tempos: junto com `arkan_pad::claim_system_buttons`.
+    pub fn refresh_power(&mut self) {
+        #[cfg(feature = "gamepad")]
+        {
+            self.system_power = arkan_pad::system_power();
+        }
+    }
+
+    /// Carga de cada controle conectado que diz a sua (controle sem informação fica de fora).
+    pub fn pad_power(&self) -> Vec<arkan_library::battery::Pad> {
+        #[cfg(feature = "gamepad")]
+        {
+            let mut v: Vec<(String, arkan_pad::Power)> = Vec::new();
+            if let Some(g) = &self.gilrs {
+                for (_, gp) in g.gamepads() {
+                    if gp.is_connected() && !arkan_pad::ours(gp.vendor_id(), gp.product_id()) {
+                        v.extend(arkan_pad::Power::from_gilrs(gp.power_info()).map(|p| (gp.name().to_string(), p)));
+                    }
+                }
+            }
+            // o Pro Controller aparece também no GameController: quando o macOS já diz a
+            // carga, a do relatório seria o mesmo controle de novo
+            if self.system_power.is_empty() {
+                v.extend(self.switch_power.filter(|_| self.switch_on).map(|p| (self.switch_name.clone(), p)));
+            }
+            v.extend(self.system_power.iter().cloned());
+            v.into_iter()
+                .map(|(n, p)| arkan_library::battery::Pad { name: arkan_pad::short_name(&n), pct: p.pct, plugged: p.plugged })
+                .collect()
+        }
+        #[cfg(not(feature = "gamepad"))]
+        Vec::new()
+    }
+
+    /// Algum controle conectado agora.
+    pub fn pad_connected(&self) -> bool {
+        #[cfg(feature = "gamepad")]
+        {
+            let gilrs = self.gilrs.as_ref().is_some_and(|g| {
+                g.gamepads().any(|(_, gp)| gp.is_connected() && !arkan_pad::ours(gp.vendor_id(), gp.product_id()))
+            });
+            gilrs || self.switch_on
+        }
+        #[cfg(not(feature = "gamepad"))]
+        false
     }
 
     /// Analógicos (y para cima): guarda o valor e, conforme o modo, aperta o direcional.
@@ -391,12 +503,15 @@ impl Input {
         self.pad = 0;
         self.axes = [0.0; 4];
         self.hat = (0, 0);
+        self.mode_at = None;
+        self.nav.push(Nav::PadLost);
     }
 
     /// Um botão do controle (físico ou do direcional em eixo): menu do Arkan e joypad.
     #[cfg(feature = "gamepad")]
     fn pad_button(&mut self, b: gilrs::Button, on: bool, select_held: bool, start_held: bool) {
         use gilrs::Button;
+        self.pad_used |= on;
         if debug() && on {
             eprintln!("[pad] botão {b:?}");
         }
@@ -407,7 +522,12 @@ impl Input {
                 Button::DPadDown => self.nav.push(Nav::Down),
                 Button::South => self.nav.push(Nav::Ok),
                 Button::East => self.nav.push(Nav::Back),
-                Button::Mode => self.nav.push(Nav::Menu),
+                Button::Mode => {
+                    // abre o menu na hora; segurando, mostra os atalhos por cima (poll_gamepads)
+                    self.nav.push(Nav::Menu);
+                    self.mode_at = Some(std::time::Instant::now());
+                    self.mode_long = false;
+                }
                 Button::Start if select_held => self.nav.push(Nav::Menu),
                 Button::Select if start_held => self.nav.push(Nav::Menu),
                 Button::RightTrigger if select_held => self.nav.push(Nav::SaveState),
@@ -418,6 +538,12 @@ impl Input {
             // o RB/LB/Y do atalho não chega ao jogo
             if select_held && matches!(b, Button::RightTrigger | Button::LeftTrigger | Button::North) {
                 return;
+            }
+        }
+        if !on && b == Button::Mode {
+            self.mode_at = None;
+            if std::mem::take(&mut self.mode_long) {
+                self.nav.push(Nav::ShortcutsOff);
             }
         }
         for id in self.padmap.iter().filter(|(p, _)| *p == b).map(|(_, id)| *id).collect::<Vec<_>>() {

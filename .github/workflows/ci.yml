@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # os três sistemas do Arkan: o que só compila num deles aparece aqui, não na mão de alguém
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -36,7 +37,9 @@ jobs:
       - name: Build
         run: cargo build --release -p arkan-run -p arkan-hub
 
+      # os scripts de core são de shell; no Windows basta compilar e passar nos testes
       - name: Roda o bsnes com a ROM de teste (sem janela)
+        if: runner.os != 'Windows'
         run: |
           scripts/fetch-core.sh bsnes cores
           python3 scripts/make-test-rom.py arkan-test.sfc

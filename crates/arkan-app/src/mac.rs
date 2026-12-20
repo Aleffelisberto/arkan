@@ -24,6 +24,8 @@ enum UserEvent {
     Menu(muda::MenuId),
     /// A interface pediu para entrar ou sair da tela cheia (atalho do controle).
     ToggleFullscreen,
+    /// A interface pediu para fechar o Arkan (menu rápido do controle).
+    Quit,
 }
 
 /// Pasta de dados; `ARKAN_DATA` aponta para outra (testes com dados separados).
@@ -121,6 +123,15 @@ fn save_geometry(data: &Path, w: &Window, last: &mut String) {
         let _ = std::fs::write(data.join("window.json"), &v);
         *last = v;
     }
+}
+
+/// `hub_fullscreen` do `video.json` (ligado se o arquivo ou o campo não existir).
+fn hub_fullscreen(data: &Path) -> bool {
+    std::fs::read(data.join("video.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["hub_fullscreen"].as_bool())
+        .unwrap_or(true)
 }
 
 /// Última posição e tamanho, para abrir onde estava.
@@ -262,8 +273,10 @@ pub fn main() {
         .with_ipc_handler({
             let proxy = proxy.clone();
             move |req: wry::http::Request<String>| {
-                if req.body() == "fullscreen" {
-                    let _ = proxy.send_event(UserEvent::ToggleFullscreen);
+                match req.body().as_str() {
+                    "fullscreen" => drop(proxy.send_event(UserEvent::ToggleFullscreen)),
+                    "quit" => drop(proxy.send_event(UserEvent::Quit)),
+                    _ => {}
                 }
             }
         })
@@ -286,6 +299,10 @@ pub fn main() {
             std::process::exit(1);
         }
     };
+    // modo console: abre em tela cheia (Ajustes › Vídeo › "Arkan em tela cheia")
+    if hub_fullscreen(&data) {
+        window.set_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
+    }
     let mut geom = String::new();
     save_geometry(&data, &window, &mut geom);
     watch_playing(proxy);
@@ -294,6 +311,7 @@ pub fn main() {
     let mut playing = false;
     let mut game_pid: Option<i32> = None;
     let mut next_claim = Instant::now();
+    let mut last_power: Vec<serde_json::Value> = Vec::new();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let mut exit = false;
@@ -328,6 +346,17 @@ pub fn main() {
                 if Instant::now() >= next_claim {
                     next_claim = Instant::now() + Duration::from_secs(2);
                     arkan_pad::claim_system_buttons();
+                    // carga dos controles pelo GameController: o hub não consegue ler sozinho (não
+                    // é um app com janela); vai direto para a página, que junta com a do hub.
+                    // Mandada sempre: se a página recarregou, recebe de novo em 2 s
+                    let p: Vec<_> = arkan_pad::system_power()
+                        .into_iter()
+                        .map(|(n, p)| serde_json::json!({ "name": arkan_pad::short_name(&n), "pct": p.pct, "plugged": p.plugged }))
+                        .collect();
+                    if !p.is_empty() || !last_power.is_empty() {
+                        let _ = webview.evaluate_script(&format!("window.arkanPadPower?.({})", serde_json::Value::Array(p.clone())));
+                    }
+                    last_power = p;
                 }
                 // jogando, a janela do app está escondida (ou, em tela cheia, atrás do jogo):
                 // quem volta para o Arkan quer o jogo
@@ -342,6 +371,7 @@ pub fn main() {
                 window.set_fullscreen((!fs).then_some(tao::window::Fullscreen::Borderless(None)));
             }
             Event::UserEvent(UserEvent::Menu(id)) if id == quit_id => exit = true,
+            Event::UserEvent(UserEvent::Quit) => exit = true,
             Event::UserEvent(UserEvent::Menu(id)) if id == reload_id => {
                 let _ = webview.load_url(&api("/"));
             }

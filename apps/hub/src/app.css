@@ -60,11 +60,13 @@ svg{display:block}
 .tile.all{display:grid;place-items:center;background:rgba(20,20,26,.6);backdrop-filter:blur(12px)}
 .tile.all div{text-align:center;color:var(--dim);font-size:13px}
 .tile.all svg{width:38px;height:38px;margin:0 auto 10px;fill:none;stroke:#fff;stroke-width:1.5}
-.tile.add{display:grid;place-items:center;background:rgba(20,20,26,.55);backdrop-filter:blur(12px);border:1.5px dashed rgba(255,255,255,.28)}
-.tile.add>div{text-align:center;font-size:14px;font-weight:500}
-.tile.add small{display:block;margin-top:4px;font:400 11px 'Geist Mono';color:var(--dim)}
-.plus{width:54px;height:54px;border-radius:50%;background:#fff;display:grid;place-items:center;margin:0 auto 14px}
-.plus svg{width:22px;height:22px;stroke:#000;stroke-width:2.4;fill:none;stroke-linecap:round}
+.tile.add{display:grid;place-items:center;align-content:center;background:rgba(255,255,255,.04);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.1)}
+.tile.add>div{text-align:center;font-size:13.5px;font-weight:500;color:var(--dim);transition:color .2s}
+.tile.add.sel>div{color:var(--fg)}
+.plus{width:48px;height:48px;border-radius:50%;background:rgba(255,255,255,.1);display:grid;place-items:center;margin:0 auto 12px;transition:background .2s}
+.tile.add.sel .plus{background:#fff}
+.plus svg{width:20px;height:20px;stroke:var(--fg);stroke-width:2.2;fill:none;stroke-linecap:round;transition:stroke .2s}
+.tile.add.sel .plus svg{stroke:#000}
 
 /* início */
 .rowwrap{position:absolute;left:0;right:0;top:248px;height:226px}
@@ -165,7 +167,8 @@ svg{display:block}
 .swrap{position:absolute;left:96px;right:96px;top:84px;bottom:60px;display:grid;grid-template-columns:220px 1fr;gap:48px;z-index:3}
 .scat{display:grid;gap:4px;align-content:start}
 .stitle{font:500 28px Figtree;letter-spacing:-.02em;margin:0 0 18px 16px}
-.si{padding:12px 16px;border-radius:10px;color:var(--dim);font-weight:500}
+.si{padding:12px 16px;border-radius:10px;color:var(--dim);font-weight:500;text-align:left;transition:background .22s var(--ease),color .22s var(--ease),transform .22s var(--ease)}
+.si:focus{transform:translateX(6px)}
 .si.on{color:var(--fg);background:rgba(255,255,255,.1)}
 .si:focus{box-shadow:0 0 0 3px #fff}
 .spanel{overflow-y:auto;scrollbar-width:none;padding:6px;margin:-6px}
@@ -281,3 +284,71 @@ svg{display:block}
 .li .v.add{color:#7ee08a}
 .li .dim{color:var(--dim);font-size:13px}
 .src>span:first-child{gap:2px;min-width:0}
+
+/* modo console ---------------------------------------------------------- */
+.nocursor,.nocursor *{cursor:none!important}
+.blackout{position:absolute;inset:0;z-index:40;background:#000}
+.finder{display:block;margin:10px auto 0;font-size:12.5px;color:var(--dim);text-decoration:underline;text-underline-offset:3px}
+.finder:disabled{opacity:.5}
+.fbhints{position:absolute;inset:0;z-index:21;pointer-events:none}
+.fbhints .hints{pointer-events:auto}
+
+/* menu rápido: painel à direita, como o menu do jogo */
+.qscrim{position:absolute;inset:0;z-index:30;background:rgba(0,0,0,.45);animation:bgin .2s ease both}
+.qmenu{position:absolute;top:0;right:0;bottom:0;width:360px;z-index:31;background:rgba(12,12,16,.96);box-shadow:-1px 0 0 rgba(255,255,255,.12);padding:40px 24px 24px;display:flex;flex-direction:column;gap:4px;animation:qin .28s var(--ease) both}
+@keyframes qin{from{transform:translateX(40px);opacity:0}}
+.qtime{font:500 44px/1 Figtree;letter-spacing:-.02em;margin:0 10px 26px}
+.qtime small{display:block;font:400 13px Figtree;color:var(--dim);margin-top:8px;letter-spacing:0}
+.qi{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;padding:13px 14px;border-radius:10px;font-size:15px;font-weight:500}
+.qi span{font-size:12.5px;font-weight:400;color:var(--dim)}
+.qi:focus{background:#fff;color:#000}
+.qi:focus span{color:rgba(0,0,0,.55)}
+.qi.off{color:#ff8a8a}
+.qi.off:focus{background:#ff8a8a;color:#000}
+.qsep{height:1px;background:var(--line);margin:10px 14px}
+.qkeys{overflow-y:auto;scrollbar-width:none;margin:0 10px 12px}
+.qkeys h3{font:500 11px Figtree;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:6px 0 10px}
+.qkeys h3+.qk{margin-top:0}
+.qk{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dim);margin-bottom:9px}
+.qk b{font:500 12px 'Geist Mono';color:var(--fg);background:rgba(255,255,255,.1);padding:4px 8px;border-radius:6px;white-space:nowrap}
+.qkeys .qk:last-child{margin-bottom:18px}
+
+/* proteção de tela */
+.saver{position:absolute;inset:0;z-index:35;background:#000;animation:bgin 1.2s ease both;overflow:hidden}
+.sv{position:absolute;inset:-30px;filter:brightness(.62) saturate(1.1);animation:kb 9.5s linear both}
+@keyframes kb{from{transform:scale(1.02) translate(0,0)}to{transform:scale(1.12) translate(-24px,-10px)}}
+.saver::after{content:'';position:absolute;inset:0;background:linear-gradient(transparent 45%,rgba(0,0,0,.85))}
+.svt{position:absolute;left:96px;bottom:84px;z-index:2;max-width:760px;animation:bgin 1.6s ease .4s both}
+.svt small{font:500 12px 'Geist Mono';color:var(--dim);letter-spacing:.08em}
+.svt h2{font:500 38px/1.1 Figtree;letter-spacing:-.02em;margin:8px 0 10px;text-shadow:0 2px 16px rgba(0,0,0,.6)}
+.svt p{color:var(--dim);font-size:14px}
+.svc{position:absolute;top:44px;right:56px;z-index:2;font:500 20px Figtree;color:rgba(255,255,255,.75)}
+
+/* ajustes: o painel entra deslizando ao trocar de categoria e as opções respondem ao foco */
+.spanel{animation:spin .28s var(--ease) both}
+@keyframes spin{from{opacity:0;transform:translateX(14px)}}
+.opt{transition:box-shadow .18s var(--ease),transform .18s var(--ease),background .18s var(--ease)}
+.opt:focus{transform:scale(1.012);background:rgba(255,255,255,.08)}
+.opt.ro:focus{box-shadow:0 0 0 2px rgba(255,255,255,.55)}
+/* selos do topo das conquistas: mais redondos */
+.lhead .tag{border-radius:10px;padding:5px 11px}
+
+/* bateria no topo, ao lado do relógio */
+.bat{display:flex;align-items:center;gap:6px;font:500 12.5px 'Geist Mono';font-style:normal;color:var(--dim)}
+.bat b{position:relative;width:22px;height:11px;border-radius:3px;box-shadow:inset 0 0 0 1.3px currentColor;padding:2px;display:flex}
+.bat b::after{content:'';position:absolute;right:-3px;top:3px;width:2px;height:5px;border-radius:0 1px 1px 0;background:currentColor}
+.bat u{display:block;height:100%;border-radius:1.5px;background:var(--fg)}
+.bat.plug u{background:#7ee08a}
+.bat.low{color:#ff8a8a}
+.bat.low u{background:#ff8a8a}
+.bat svg{width:12px;height:12px;fill:#7ee08a;margin-left:-2px}
+/* controle: o desenho no lugar da pilha, na cor do texto (verde no cabo, vermelho fraco) */
+.bat.pad svg.pg{width:21px;height:14px;fill:currentColor;margin:0}
+.bat.pad svg.pg circle{fill:rgba(0,0,0,.6)}
+.bat.pad.plug{color:#7ee08a}
+.pads{display:grid;gap:3px}
+/* nome à esquerda, carga à direita: numa coluna, as porcentagens ficam alinhadas */
+.bat.pad em{font:400 12px Figtree;font-style:normal;color:var(--dim);max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:auto;padding-right:4px}
+.bat.pad em .n{font:600 10.5px 'Geist Mono';color:var(--fg);opacity:.7;margin-right:5px}
+.pads .bat{font-size:11.5px;gap:5px}
+.pads .bat.pad svg.pg{width:18px;height:12px}

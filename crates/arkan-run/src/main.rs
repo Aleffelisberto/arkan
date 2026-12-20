@@ -4,7 +4,7 @@
 //! (Tauri) vai abrir quando o usuário apertar "Jogar".
 
 mod audio;
-mod battery;
+use arkan_library::battery;
 mod input;
 mod menu;
 mod overlay;
@@ -560,6 +560,9 @@ struct App {
     battery_seen: Option<battery::Battery>,
     /// menor faixa já avisada nesta descarga (20, depois 10); volta a 100 na tomada
     battery_warned: u8,
+    /// Carga dos controles, para o menu, e o último aviso de controle fraco (como `battery_warned`).
+    pads: Vec<battery::Pad>,
+    pad_warned: u8,
     next_battery: Instant,
     /// RetroAchievements (modo casual), se o usuário entrou na conta pelo hub.
     cheevos: Option<arkan_cheevos::Session>,
@@ -570,6 +573,12 @@ struct App {
     cheevo_progress: Option<arkan_cheevos::GameProgress>,
     /// Lista de conquistas aberta no menu.
     cheevo_view: Option<menu::CheevoView>,
+    /// quando mostrar a dica do começo (espera os controles aparecerem para saber qual dar)
+    start_hint: Option<Instant>,
+    /// lista de atalhos por cima do menu (botão central segurado ou item "Atalhos")
+    shortcuts: bool,
+    /// controle caiu no meio do jogo: Some(false) esperando, Some(true) já voltou
+    pad_lost: Option<bool>,
     /// `--window`: posição e tamanho pedidos pelo app.
     window_geom: Option<WindowGeom>,
     /// A camada de interface precisa ser redesenhada.
@@ -671,7 +680,8 @@ impl App {
                 .and_then(|s| s.parse::<f64>().ok())
                 .map(|s| Instant::now() + Duration::from_secs_f64(s)),
             fonts: overlay::Fonts::new(),
-            toast: Some(("Esc abre o menu do Arkan".into(), Instant::now() + Duration::from_secs(4))),
+            toast: None,
+            start_hint: Some(Instant::now() + Duration::from_millis(800)),
             dirty: true,
             frames: 0,
             sram_saved: None,
@@ -697,11 +707,15 @@ impl App {
             battery: battery::watch(),
             battery_seen: None,
             battery_warned: 100,
+            pads: Vec::new(),
+            pad_warned: 100,
             next_battery: Instant::now(),
             cheevos: None,
             cheevos_rom: None,
             cheevo_progress: None,
             cheevo_view: None,
+            shortcuts: false,
+            pad_lost: None,
             window_geom: None,
         }
     }
@@ -890,6 +904,7 @@ impl App {
 
     /// Atualiza a bateria do menu e avisa uma vez ao passar de 20% e de 10% fora da tomada.
     fn check_battery(&mut self) {
+        self.check_pads();
         let b = self.battery.lock().ok().and_then(|g| *g);
         if b != self.battery_seen {
             self.battery_seen = b;
@@ -909,6 +924,26 @@ impl App {
                 format!("Bateria em {}% · bom ligar o carregador", b.pct)
             };
             self.queue_toast(msg, Duration::from_secs(6));
+        }
+    }
+
+    /// O mesmo para os controles: avisa ao passar de 20% e de 10% fora do cabo.
+    fn check_pads(&mut self) {
+        let pads = self.input.pad_power();
+        if pads != self.pads {
+            self.pads = pads;
+            self.dirty |= self.menu.open;
+        }
+        let Some(pct) = self.pads.iter().filter(|p| !p.plugged).filter_map(|p| p.pct).min() else {
+            self.pad_warned = 100;
+            return;
+        };
+        let band = if pct <= 10 { 10 } else if pct <= battery::LOW { battery::LOW } else { 100 };
+        if band == 100 {
+            self.pad_warned = 100;
+        } else if band < self.pad_warned {
+            self.pad_warned = band;
+            self.queue_toast(format!("Controle com {pct}% de bateria · bom pôr para carregar"), Duration::from_secs(6));
         }
     }
 
@@ -1079,7 +1114,8 @@ impl App {
             if let Some(url) = &f.issue {
                 note.push_str(&format!(" Bug: {}", url.trim_start_matches("https://")));
             }
-            note.push_str(if on { " Enter desliga (reabre o jogo)." } else { " Enter liga de novo (reabre o jogo)." });
+            let ok = if self.pad_nav { "A" } else { "Enter" };
+            note.push_str(&if on { format!(" {ok} desliga (reabre o jogo).") } else { format!(" {ok} liga de novo (reabre o jogo).") });
             items.push(Item {
                 action: Action::Compat,
                 label: "Ajuste automático",
@@ -1088,6 +1124,7 @@ impl App {
                 note: Some(note),
             });
         }
+        items.push(Item { action: Action::Shortcuts, label: "Atalhos", value: String::new(), enabled: true, note: None });
         items.push(Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true, note: None });
         items
     }
@@ -1138,6 +1175,8 @@ impl App {
     fn close_menu(&mut self) {
         self.menu.open = false;
         self.cheevo_view = None;
+        self.shortcuts = false;
+        self.pad_lost = None;
         self.input.clear();
         self.next_frame = Instant::now();
         self.dirty = true;
@@ -1151,6 +1190,10 @@ impl App {
     fn act(&mut self, a: Action, el: &ActiveEventLoop) {
         match a {
             Action::Resume => self.close_menu(),
+            Action::Shortcuts => {
+                self.shortcuts = true;
+                self.dirty = true;
+            }
             Action::Cheevos => {
                 // direto da sessão: inclui o progresso medido agora (ex.: "3/10")
                 let p = self.cheevos.as_ref().and_then(|c| c.progress()).or_else(|| self.cheevo_progress.clone());
@@ -1266,9 +1309,49 @@ impl App {
 
     fn menu_nav(&mut self, n: input::Nav, el: &ActiveEventLoop) {
         use input::Nav;
-        // tela cheia vale com o jogo rodando ou com o menu aberto
-        if n == Nav::Fullscreen {
-            self.act(Action::Fullscreen, el);
+        match n {
+            // tela cheia vale com o jogo rodando ou com o menu aberto
+            Nav::Fullscreen => return self.act(Action::Fullscreen, el),
+            Nav::ShortcutsOn => {
+                self.open_menu();
+                self.shortcuts = true;
+                self.dirty = true;
+                return;
+            }
+            Nav::ShortcutsOff => {
+                self.shortcuts = false;
+                self.dirty = true;
+                return;
+            }
+            // só pausa se era o último controle e alguém estava jogando com ele
+            Nav::PadLost => {
+                if !self.input.pad_connected() && self.input.pad_used() {
+                    self.open_menu();
+                    self.pad_lost = Some(false);
+                    self.dirty = true;
+                }
+                return;
+            }
+            Nav::PadFound => {
+                if self.pad_lost == Some(false) {
+                    self.pad_lost = Some(true);
+                    self.dirty = true;
+                }
+                return;
+            }
+            _ => {}
+        }
+        if self.pad_lost.is_some() {
+            if matches!(n, Nav::Ok | Nav::Back | Nav::Menu) {
+                self.close_menu();
+            }
+            return;
+        }
+        if self.shortcuts {
+            if matches!(n, Nav::Ok | Nav::Back | Nav::Menu) {
+                self.shortcuts = false;
+                self.dirty = true;
+            }
             return;
         }
         if !self.menu.open {
@@ -1293,7 +1376,7 @@ impl App {
                 }
                 Nav::Menu => self.close_menu(),
                 // atalhos de estado só valem com o jogo rodando
-                Nav::Ok | Nav::SaveState | Nav::LoadState | Nav::Fullscreen => {}
+                _ => {}
             }
             return;
         }
@@ -1309,7 +1392,7 @@ impl App {
                 self.act(a, el);
             }
             Nav::Back | Nav::Menu => self.close_menu(),
-            Nav::SaveState | Nav::LoadState | Nav::Fullscreen => {}
+            _ => {}
         }
     }
 
@@ -1364,8 +1447,13 @@ impl App {
                     ago(now.duration_since(at).unwrap_or_default())
                 };
                 menu::draw_cheevos(&mut c, &mut self.fonts, s, v, self.pad_nav, when);
+            } else if let Some(back) = self.pad_lost {
+                menu::draw_pad_lost(&mut c, &mut self.fonts, s, back);
             } else if self.menu.open {
-                menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel, self.pad_nav, self.battery_seen);
+                menu::draw(&mut c, &mut self.fonts, s, &self.title, &items, self.menu.sel, self.pad_nav, self.battery_seen, &self.pads);
+                if self.shortcuts {
+                    menu::draw_shortcuts(&mut c, &mut self.fonts, s, self.pad_nav);
+                }
             }
             if let Some((msg, _)) = &self.toast {
                 menu::toast(&mut c, &mut self.fonts, s, msg);
@@ -1378,12 +1466,22 @@ impl App {
     /// Atalhos do frontend. Retorna `true` se a tecla foi consumida.
     fn hotkey(&mut self, code: KeyCode) -> bool {
         match code {
+            KeyCode::Escape | KeyCode::Enter if self.pad_lost.is_some() => self.close_menu(),
+            KeyCode::Escape if self.shortcuts => {
+                self.shortcuts = false;
+                self.dirty = true;
+            }
             KeyCode::Escape if self.cheevo_view.is_some() => {
                 self.cheevo_view = None;
                 self.dirty = true;
             }
             KeyCode::Escape if self.menu.open => self.close_menu(),
             KeyCode::Escape => self.open_menu(),
+            KeyCode::F1 => {
+                self.open_menu();
+                self.shortcuts = true;
+                self.dirty = true;
+            }
             KeyCode::F2 => self.save_state(),
             KeyCode::F4 => self.load_state(),
             KeyCode::F3 => {
@@ -1630,15 +1728,30 @@ impl ApplicationHandler for App {
         if Instant::now() >= self.next_claim {
             self.next_claim = Instant::now() + Duration::from_secs(2);
             arkan_pad::claim_system_buttons();
+            self.input.refresh_power();
         }
         for n in self.input.take_nav() {
-            if !self.pad_nav {
+            // conectar e desconectar não é "usar o controle"
+            if !self.pad_nav && !matches!(n, input::Nav::PadLost | input::Nav::PadFound) {
                 self.pad_nav = true;
                 self.dirty = true;
             }
             self.menu_nav(n, el);
         }
         let now = Instant::now();
+        if self.start_hint.is_some_and(|t| now >= t) {
+            self.start_hint = None;
+            let msg = if self.input.pad_connected() && cfg!(windows) {
+                // no Windows o botão central do Xbox fica com o sistema e não chega ao jogo
+                "Start + Select abre o menu"
+            } else if self.input.pad_connected() {
+                "Botão central abre o menu · segure para ver os atalhos"
+            } else {
+                "Esc abre o menu · F1 mostra os atalhos"
+            };
+            self.toast = Some((msg.into(), now + Duration::from_secs(5)));
+            self.dirty = true;
+        }
         if self.quit_at.is_some_and(|t| now >= t) {
             self.quit(el);
             return;
