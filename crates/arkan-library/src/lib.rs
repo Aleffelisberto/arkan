@@ -761,6 +761,8 @@ pub struct Video {
     pub ps2_bios_intro: bool,
     /// Vibração do controle, quando o jogo pede (PS1, PS2 e o Rumble Pak do N64).
     pub rumble: bool,
+    /// PS2: widescreen 16:9 nos jogos que têm o patch, se o jogo não tiver o seu ajuste.
+    pub widescreen: bool,
 }
 
 impl Default for Video {
@@ -780,6 +782,7 @@ impl Default for Video {
             ps2_enhanced: true,
             ps2_bios_intro: false,
             rumble: true,
+            widescreen: false,
         }
     }
 }

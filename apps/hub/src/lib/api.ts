@@ -101,6 +101,8 @@ export interface State {
   ps2_bios: string | null
   /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */
   vulkan: boolean
+  /** primeira abertura: recomendar vídeo para a tela; chip = processador ("Apple M1") */
+  setup: { show: boolean; chip: string }
 }
 
 export interface Video {
@@ -127,6 +129,8 @@ export interface Video {
   /** PS2: mostra a abertura da BIOS ao abrir o jogo (o core pula por padrão) */
   ps2_bios_intro: boolean
   rumble: boolean
+  /** PS2: widescreen 16:9 nos jogos com patch, se o jogo não tiver o seu ajuste */
+  widescreen: boolean
 }
 
 export type PostFx = 'off' | 'aa' | 'aacolor'
@@ -228,6 +232,7 @@ export const api = {
   removeFolder: (path: string) => call<State>('/api/folders/remove', { path }),
   rescan: () => call<State>('/api/rescan', {}),
   setVideo: (v: Partial<Video>) => call<State>('/api/video', v),
+  setupDone: () => call<State>('/api/setup', {}),
   clearLibrary: () => call<State>('/api/library/clear', {}),
   raLogin: (username: string, password: string) => call<State>('/api/ra/login', { username, password }),
   raLogout: () => call<State>('/api/ra/logout', {}),

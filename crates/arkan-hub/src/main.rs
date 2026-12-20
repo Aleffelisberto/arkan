@@ -46,6 +46,8 @@ USO:
 #[serde(default)]
 struct Config {
     folders: Vec<PathBuf>,
+    /// A primeira abertura já passou pela recomendação de tela (ou o jogador a dispensou).
+    setup_done: bool,
     /// Pasta sincronizada (Syncthing, Dropbox...) para levar os saves entre computadores.
     sync_dir: Option<PathBuf>,
 }
@@ -237,6 +239,12 @@ impl Hub {
             "ps2_bios": ps2_bios(&self.data),
             "vulkan": vulkan_ready(),
             "video": arkan_library::Video::load(&self.data),
+            // Primeira abertura: a interface recomenda widescreen e resoluções para a tela.
+            // Quem já tem video.json (de uma versão anterior) não é perguntado.
+            "setup": {
+                "show": !self.config.setup_done && !self.data.join("video.json").exists(),
+                "chip": chip_name(),
+            },
             "controls": Controls::load(&self.data),
             "data_dir": self.data,
             "version": env!("CARGO_PKG_VERSION"),
@@ -913,6 +921,13 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             rescan(hub);
             state(hub)
         }
+        (Method::Post, "/api/setup") => {
+            // a recomendação de tela foi aplicada ou dispensada: não pergunta de novo
+            let mut h = lock(hub);
+            h.config.setup_done = true;
+            h.save();
+            json(h.state_json(), 200)
+        }
         (Method::Post, "/api/video") => {
             let b = body_json(&mut req);
             let h = lock(hub);
@@ -955,6 +970,9 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             }
             if let Some(x) = b["rumble"].as_bool() {
                 v.rumble = x;
+            }
+            if let Some(x) = b["widescreen"].as_bool() {
+                v.widescreen = x;
             }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
@@ -1147,6 +1165,26 @@ fn open_ui(url: &str, data: &Path) {
 }
 
 /// 128 bits aleatórios em hexadecimal (as chaves do `RandomState` vêm do sistema).
+/// Processador/GPU, para a recomendação de resolução ("Apple M1 Pro"). Vazio se não souber.
+fn chip_name() -> String {
+    static CHIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CHIP.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let out = Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output();
+            out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::fs::read_to_string("/proc/cpuinfo")
+                .ok()
+                .and_then(|s| s.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()))
+                .unwrap_or_default()
+        }
+    })
+    .clone()
+}
+
 fn random_token() -> String {
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {

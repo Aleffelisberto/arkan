@@ -275,7 +275,7 @@ fn main() -> Result<()> {
         }
         // a abertura da BIOS só aparece sem o Fast Boot do core
         options.push(("pcsx2_fastboot".into(), (if video.ps2_bios_intro { "disabled" } else { "enabled" }).into()));
-        if game.widescreen == Some(true) {
+        if game.widescreen.unwrap_or(video.widescreen) {
             options.push(("pcsx2_widescreen_hint".into(), "enabled (16:9)".into()));
         }
         for (k, v) in arkan_library::game_settings::builtin_options(&stem) {
@@ -962,7 +962,7 @@ impl App {
             items.push(Item { action: Action::Resolution, label: "Resolução", value: resolution_label(c, res).into(), enabled: ready });
         }
         if self.console == Some(Console::Ps2) {
-            let ws = self.game.widescreen == Some(true);
+            let ws = self.game.widescreen.unwrap_or(self.video.widescreen);
             items.push(Item {
                 action: Action::Widescreen,
                 label: "Widescreen 16:9",
@@ -1119,7 +1119,7 @@ impl App {
                 }
             }
             Action::Widescreen => {
-                self.game.widescreen = Some(self.game.widescreen != Some(true));
+                self.game.widescreen = Some(!self.game.widescreen.unwrap_or(self.video.widescreen));
                 self.apply_game_settings("widescreen", el);
             }
             Action::Quit => self.quit(el),

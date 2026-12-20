@@ -324,3 +324,10 @@ Registro das decisões tomadas antes do código, para consulta.
   (En,Fr,Es)". Sem o nome exato, o hub baixa a lista da pasta pela API do GitHub (duas
   chamadas, guardada uma semana em `covers/<repo>/<kind>/index.json`) e usa o nome que começa
   com "<jogo> (", preferindo EUA, mundo, Europa e Japão.
+- **Recomendação de vídeo na primeira abertura:** a interface mede a tela (pixels físicos) e o
+  hub informa o chip (`sysctl`). Widescreen do PS2 ligado a partir de 16:10; resolução
+  interna a maior que não passa da altura da tela: PS1 até 5× (1080 → 4×), N64 e PS2 em 2×,
+  4× só com Pro/Max/Ultra ou M3 em diante e tela alta (no M1, 4× cai abaixo de 60 fps). O
+  jogador troca cada item antes de aplicar. Aparece uma vez (`setup_done` no config.json),
+  e não para quem já tem `video.json` de uma versão anterior; reabre pelos ajustes de vídeo.
+  O widescreen ganhou um valor geral, que vale até o jogo ter o seu.
