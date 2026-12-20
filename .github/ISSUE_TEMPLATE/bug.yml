@@ -1,0 +1,62 @@
+name: Algo deu errado
+description: O Arkan travou, fechou, não achou um jogo, o controle não respondeu…
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Valeu por avisar! Quanto mais detalhe, mais rápido dá para achar.
+        **Nunca anexe ROMs, BIOS ou links para eles.** Jogo específico rodando mal? Use o modelo "Um jogo roda com problema".
+  - type: textarea
+    id: oque
+    attributes:
+      label: O que aconteceu?
+      description: E o que você esperava que acontecesse.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como fazer acontecer de novo
+      placeholder: |
+        1. Abri o Arkan
+        2. Fui em Ajustes › Som
+        3. …
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: Sistema
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do sistema e do Arkan
+      description: A do Arkan aparece em Ajustes › Sobre. Compilou do código? Diga o commit.
+      placeholder: macOS 26.5, Arkan 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: controle
+    attributes:
+      label: Controle
+      description: Modelo e como está ligado (cabo, Bluetooth, receptor). Teclado e mouse também valem.
+      placeholder: DualSense por Bluetooth
+  - type: textarea
+    id: registro
+    attributes:
+      label: Registro
+      description: |
+        No app do Mac: o fim do arquivo `logs/hub.log` em `~/Library/Application Support/arkan`.
+        Com o hub no navegador (Linux, Windows): o que saiu no terminal. Confira se não tem nada pessoal antes de colar.
+      render: text
+  - type: textarea
+    id: imagens
+    attributes:
+      label: Capturas de tela ou vídeo
+      description: Se ajudar a mostrar o problema.

@@ -215,21 +215,21 @@ impl Cal {
     fn axis(raw: u16, center: u16, above: u16, below: u16) -> f32 {
         let d = raw as f32 - center as f32;
         let v = if d >= 0.0 { d / above as f32 } else { d / below as f32 };
-        let v = v.clamp(-1.0, 1.0);
-        // zona morta pequena: o analógico em repouso nunca fica exatamente no centro
-        if v.abs() < 0.08 {
-            0.0
-        } else {
-            v
-        }
+        v.clamp(-1.0, 1.0)
     }
 
     /// (x, y) de -1 a 1, y para cima (no Switch o valor cru cresce para cima também).
     fn apply(&self, raw: (u16, u16)) -> (f32, f32) {
-        (
-            Self::axis(raw.0, self.center.0, self.above.0, self.below.0),
-            Self::axis(raw.1, self.center.1, self.above.1, self.below.1),
-        )
+        let x = Self::axis(raw.0, self.center.0, self.above.0, self.below.0);
+        let y = Self::axis(raw.1, self.center.1, self.above.1, self.below.1);
+        // zona morta pequena e redonda: o analógico em repouso nunca fica exatamente no centro.
+        // Medida pela distância do centro, não eixo a eixo, para não puxar as diagonais leves
+        // para a cruz (ver "Analógicos" em docs/decisoes.md)
+        if x.hypot(y) < 0.08 {
+            (0.0, 0.0)
+        } else {
+            (x, y)
+        }
     }
 }
 

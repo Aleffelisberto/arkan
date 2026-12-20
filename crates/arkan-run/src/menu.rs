@@ -86,6 +86,19 @@ fn hint_keys(pad: bool) -> (&'static str, &'static str) {
     if pad { ("A", "B") } else { ("Enter", "Esc") }
 }
 
+/// Nível (0 a 100) dos itens de volume, lido do valor mostrado ("‹ 40% ›", "‹ mudo ›").
+/// `None` nos outros itens e enquanto o volume do computador é lido ("…").
+fn volume_level(it: &Item) -> Option<u8> {
+    if !matches!(it.action, Action::Volume | Action::SysVolume) {
+        return None;
+    }
+    if it.value.contains("mudo") {
+        return Some(0);
+    }
+    let digits: String = it.value.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<u8>().ok().map(|v| v.min(100))
+}
+
 #[allow(clippy::too_many_arguments)] // tudo o que o painel mostra; agrupar num struct só esconderia isso
 pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], sel: usize, pad_keys: bool, bat: Option<Battery>, pads: &[Pad]) {
     let (w, h) = (c.w as f32, c.h as f32);
@@ -154,9 +167,24 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, s: f32, title: &str, items: &[Item], 
         c.text(f, Weight::Medium, fs, ix + 14.0 * s, base, col, it.label);
         if !it.value.is_empty() {
             let vs = fs * 0.82;
-            let vw = f.measure(Weight::Regular, vs, &it.value);
-            let vc: Rgba = if focused { [0, 0, 0, 150] } else { [255, 255, 255, if it.enabled { 140 } else { 70 }] };
-            c.text(f, Weight::Regular, vs, ix + iw - 14.0 * s - vw, base, vc, &it.value);
+            // volumes: só a barra, como no hub (◀ ▶ levam para trás ou para frente)
+            if let Some(level) = volume_level(it) {
+                let (bw, bh) = (110.0 * s, 4.0 * s);
+                let bx = ix + iw - 18.0 * s - bw;
+                let by = iy + ih / 2.0 - bh / 2.0;
+                let (track, fill): (Rgba, Rgba) = if focused { ([0, 0, 0, 45], BLACK) } else { ([255, 255, 255, 45], [255, 255, 255, 200]) };
+                c.rect(bx, by, bw, bh, bh / 2.0, track);
+                let fw = bw * level as f32 / 100.0;
+                if fw > 0.0 {
+                    c.rect(bx, by, fw, bh, bh / 2.0, fill);
+                }
+                let k = 12.0 * s;
+                c.rect(bx + fw - k / 2.0, by + bh / 2.0 - k / 2.0, k, k, k / 2.0, fill);
+            } else {
+                let vw = f.measure(Weight::Regular, vs, &it.value);
+                let vc: Rgba = if focused { [0, 0, 0, 150] } else { [255, 255, 255, if it.enabled { 140 } else { 70 }] };
+                c.text(f, Weight::Regular, vs, ix + iw - 14.0 * s - vw, base, vc, &it.value);
+            }
         }
         y += ih;
     }
@@ -444,6 +472,15 @@ pub fn draw_cheevos(c: &mut Canvas, f: &mut Fonts, s: f32, v: &mut CheevoView, p
 mod tests {
     use super::*;
     use arkan_cheevos::AchievementInfo;
+
+    #[test]
+    fn volume_bar_level() {
+        let item = |action, value: &str| Item { action, label: "", value: value.into(), enabled: true, note: None };
+        assert_eq!(volume_level(&item(Action::Volume, "‹ 40% ›")), Some(40));
+        assert_eq!(volume_level(&item(Action::SysVolume, "‹ mudo ›")), Some(0));
+        assert_eq!(volume_level(&item(Action::SysVolume, "…")), None);
+        assert_eq!(volume_level(&item(Action::Scanlines, "‹ 40% ›")), None);
+    }
 
     #[test]
     fn cheevo_view_scrolls_within_bounds() {

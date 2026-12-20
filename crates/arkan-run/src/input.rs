@@ -601,11 +601,10 @@ impl Input {
             let n = if x != 0.0 && y != 0.0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
             (x * n, y * n)
         };
-        let dead = |v: f32| if v.abs() < 0.12 { 0.0 } else { v };
         let pick = |pad: (f32, f32), kb: (f32, f32)| if pad != (0.0, 0.0) { pad } else { kb };
         let left_kb = if self.mode == Mode::Analog { keys(&self.arrows) } else { (0.0, 0.0) };
-        let (lx, ly) = pick((dead(self.axes[0]), -dead(self.axes[1])), left_kb);
-        let (rx, ry) = pick((dead(self.axes[2]), -dead(self.axes[3])), keys(&self.ijkl));
+        let (lx, ly) = pick(dead_zone(self.axes[0], -self.axes[1]), left_kb);
+        let (rx, ry) = pick(dead_zone(self.axes[2], -self.axes[3]), keys(&self.ijkl));
         let q = |v: f32| (v.clamp(-1.0, 1.0) * MAX) as i16;
         [[q(lx), q(ly), q(rx), q(ry)], [0; 4]]
     }
@@ -620,6 +619,19 @@ impl Input {
 mod tests {
     use super::*;
     use gilrs::Button::{DPadDown as D, DPadUp as U};
+
+    #[test]
+    fn round_dead_zone_keeps_direction() {
+        assert_eq!(dead_zone(0.08, 0.08), (0.0, 0.0));
+        // diagonal leve continua diagonal (eixo a eixo, os dois 0,1 sumiam)
+        let (x, y) = dead_zone(0.1, 0.1);
+        assert!(x > 0.0 && (x - y).abs() < 1e-6);
+        // sem salto logo depois da zona morta, e a borda chega a 1
+        assert!(dead_zone(0.13, 0.0).0 < 0.02);
+        assert!((dead_zone(1.0, 0.0).0 - 1.0).abs() < 1e-6);
+        let (x, y) = dead_zone(0.72, 0.72);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn select_plus_bumpers_are_state_hotkeys() {
@@ -659,6 +671,19 @@ mod tests {
 
 /// `ARKAN_PAD_DEBUG`: mostra no log o que chega do controle.
 #[cfg(feature = "gamepad")]
+/// Zona morta redonda do analógico, com o resto da volta reescalado: fora dela o valor começa
+/// em zero e chega a 1 na borda, sem salto, e a direção é mantida. Eixo a eixo, um empurrão
+/// quase na diagonal virava reto e o movimento fino pulava de 0 para 0,12 de uma vez.
+fn dead_zone(x: f32, y: f32) -> (f32, f32) {
+    const DEAD: f32 = 0.12;
+    let r = x.hypot(y);
+    if r < DEAD {
+        return (0.0, 0.0);
+    }
+    let k = ((r - DEAD) / (1.0 - DEAD)).min(1.0) / r;
+    (x * k, y * k)
+}
+
 fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("ARKAN_PAD_DEBUG").is_some())

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Falha de segurança
+    url: https://github.com/Aleffelisberto/arkan/security/advisories/new
+    about: Conte em particular, sem issue pública (veja o SECURITY.md).
+  - name: Como contribuir
+    url: https://github.com/Aleffelisberto/arkan/blob/main/CONTRIBUTING.md
+    about: Mapa do projeto, como rodar e testar, e o que conferir antes da PR.

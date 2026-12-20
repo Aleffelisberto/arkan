@@ -41,15 +41,19 @@ O Arkan tem duas metades que conversam por linha de comando:
 | `docs/decisoes.md` | **Por que** as coisas são como são. Leia a seção do que você vai mexer |
 | `docs/prototype` | Protótipo da interface que deu origem ao visual |
 
-Dados do usuário: `~/Library/Application Support/arkan` (macOS) ou `~/.local/share/arkan`
-(Linux). Lá ficam `config.json`, `video.json`, `controls.json`, `games/<jogo>.json`, `saves/`,
-`covers/`, BIOS e cores baixados.
+Dados do usuário: `~/Library/Application Support/arkan` (macOS), `~/.local/share/arkan`
+(Linux) ou `%APPDATA%\arkan` (Windows). Lá ficam `config.json`, `video.json`, `controls.json`, `games/<jogo>.json`, `saves/`,
+`covers/`, BIOS, cores baixados e, no app do Mac, o registro em `logs/hub.log` (com o hub no
+navegador, o registro sai no terminal).
 
 ## Preparando a máquina
 
 - Rust estável (`rustup`), Node 22, Python 3.
 - macOS: Xcode Command Line Tools e Homebrew (para o MoltenVK do PS2).
-- Linux: `sudo apt install libasound2-dev libudev-dev pkg-config`.
+- Linux: `sudo apt install libasound2-dev libudev-dev pkg-config curl unzip`, Chrome ou
+  Chromium e um driver Vulkan (`mesa-vulkan-drivers`) para PS2 e N64.
+- Windows: Git for Windows (os scripts rodam no Git Bash), Rust com o Visual Studio Build
+  Tools, Edge ou Chrome. Python pelo instalador oficial ou `winget install Python.Python.3.12`.
 
 ```sh
 git clone https://github.com/Aleffelisberto/arkan && cd arkan
@@ -59,6 +63,8 @@ python3 scripts/make-test-rom.py       # gera arkan-test.sfc (uma tela vermelha)
 ```
 
 ## Rodando
+
+Os exemplos usam `.dylib` (Mac); no Linux é `.so` e no Windows, `.dll`.
 
 | Quero… | Comando |
 |---|---|
@@ -142,11 +148,11 @@ Ler a sua pasta real (copiar um save, olhar um JSON) tudo bem; escrever nela, n�
 
 ## Antes de abrir a PR
 
-O mesmo que a CI roda:
+O mesmo que a CI roda (nos três sistemas):
 
 ```sh
 cargo test --workspace
-cargo clippy --workspace          # não aumente o número de avisos
+cargo clippy --workspace          # a CI roda, mas não falha com aviso: não aumente o número
 cd apps/hub && npm run check && npm run build
 ```
 
@@ -159,7 +165,14 @@ E mais:
 - **Mudou o que o usuário faz?** Atualize o `README.md`.
 - Uma PR por assunto. Se ficou grande, divida.
 
-Descrição da PR: o que muda para quem joga, como testou, e capturas quando for visual.
+Descrição da PR: o que muda para quem joga, como testou, e capturas quando for visual. O
+modelo de PR já traz essa lista.
+
+## Relatando bugs
+
+Use os modelos em [Issues › New issue](https://github.com/Aleffelisberto/arkan/issues/new/choose):
+"Algo deu errado" para bugs do Arkan e "Um jogo roda com problema" para jogos específicos.
+Nunca anexe ROMs, BIOS ou links para eles. Falha de segurança vai pelo [`SECURITY.md`](SECURITY.md).
 
 ## Estilo
 
@@ -193,3 +206,6 @@ O `AGENTS.md` na raiz resume isso para os agentes que o leem automaticamente.
 
 Só quem mantém o projeto publica. Uma tag `vX.Y.Z` dispara `.github/workflows/release.yml`,
 que monta o app num macOS 15, compila os cores com os patches, gera o `.dmg` e cria a Release.
+Por enquanto só sai o `.dmg` de Mac com Apple Silicon; Linux e Windows compilam pelo código.
+
+O `main` é protegido: tudo entra por PR, com a CI passando nos três sistemas.

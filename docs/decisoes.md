@@ -31,10 +31,10 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Técnica
 
-- **Hub:** Tauri + Svelte 5 + Vite. O CSS veio direto do protótipo, sem Tailwind.
-- **Hub no navegador (ponte):** enquanto o Tauri não está pronto (e em máquinas sem as
-  bibliotecas do WebKitGTK 4.1), o `arkan-hub` serve a mesma interface numa janela do
-  Chrome/Chromium em modo app. As rotas `/api/*` viram comandos do Tauri depois.
+- **Hub:** Svelte 5 + Vite. O CSS veio direto do protótipo, sem Tailwind. O plano inicial era
+  o Tauri; no fim, o app do Mac usa tao + wry direto (ver "App nativo em vez do Tauri").
+- **Hub no navegador:** no Linux e no Windows (e no Mac sem o app), o `arkan-hub` serve a mesma
+  interface numa janela do Chrome/Chromium/Edge em modo app, falando com as rotas `/api/*`.
 - **Menu durante o jogo:** desenhado pelo próprio runtime (CPU + wgpu, fonte Figtree embutida),
   não pela webview, para funcionar igual em qualquer sistema. Esc ou o botão central pausam.
 - **Ajustes de vídeo:** um arquivo só (`video.json` na pasta de dados), lido e gravado pelo
@@ -519,3 +519,53 @@ falso. O macOS (GameController) não vê esse controle, e a interface própria d
 (página 0xFF7A) não manda nada sem ser perguntada; perguntar exigiria o protocolo deles. O Pro
 Controller da Nintendo continua mostrando a carga. Por Bluetooth, a do GameSir também é lida, mas
 ainda não foi conferido se ele manda a carga verdadeira por lá.
+
+## Volume em barra
+
+Os volumes (dos jogos e do computador, no hub e no menu do jogo) são só uma barra, sem − e +
+nem número ao lado. Com a barra focada, ◀ ▶ levam para trás ou para frente (a navegação
+espacial manda o passo para a barra em vez de trocar o foco); com o mouse, clicar ou arrastar.
+Os pedidos ao sistema saem um de cada vez, sempre com o último valor, para a barra não travar
+quando o controle é segurado.
+
+## Analógicos
+
+Medido no GameSir no modo Switch: a calibração de fábrica (centro 0x800, alcance 0x7FD para
+cada lado) bate com o que o controle manda (0 a 4095, parado exatamente no centro), e o alcance
+é redondo, igual em todas as direções (diagonal a cerca de 0,72 em cada eixo, como num
+analógico de verdade). A zona morta passou a ser redonda e reescalada: era eixo a eixo (0,08 no
+leitor do modo Switch e 0,12 no jogo), o que puxava as diagonais leves para a cruz e fazia o
+valor pular de 0 para 0,12. Agora conta a distância do centro e, fora da zona morta, o valor
+começa em zero e chega a 1 na borda, na mesma direção.
+
+## Proteção de tela desfocada
+
+As capturas de tela dos jogos são pequenas: ampliadas e nítidas, pareciam o jogo parado na tela
+inicial. Agora a cena fica desfocada e escura, como fundo, andando devagar o tempo todo, e cada
+jogo fica 12 segundos. A próxima cena só entra depois de carregada e se mistura com a anterior
+(2,4 s), sem passar pelo preto; o nome do jogo aparece depois que a cena entra.
+
+## Botão central no Mac
+
+O macOS (26) usa o botão central do controle para abrir o app Jogos, por cima do Arkan e do jogo.
+Não há como o Arkan impedir isso: o ajuste é do sistema, em Controles de Videogame › Atalhos do
+Controle. No Mac, Ajustes › Controles começa com um aviso que explica e abre esse lugar, e na
+primeira vez que o controle é usado aparece um lembrete. Nos outros sistemas, nada muda.
+
+## Projeto aberto
+
+O repositório é público (GPL-3.0-or-later) para outras pessoas testarem e mandarem PRs. Issues
+nascem dos modelos em `.github/ISSUE_TEMPLATE` (bug do Arkan ou jogo com problema, que já pedem
+sistema, controle, console e o registro), sem issue em branco; PRs trazem a lista de checagens.
+Falha de segurança vai pelo relato privado do GitHub (`SECURITY.md`). O `main` é protegido:
+tudo entra por PR com a CI passando nos três sistemas. O app do Mac leva a `LICENSE` e o
+`TERCEIROS.md` (cores, MoltenVK, fontes), porque distribui binários GPL e Apache de outros
+projetos; a interface leva o `OFL.txt` das fontes.
+
+## Beta
+
+O Arkan está em beta: funções e ajustes por jogo ainda mudam rápido. Por enquanto, a única
+versão pronta para baixar é o `.dmg` para Mac com Apple Silicon; Linux e Windows compilam pelo
+código (README) e ganham download pronto depois do beta. As Releases levam "(beta)" no título e
+um aviso nas notas, mas não são marcadas como "pré-lançamento" no GitHub: assim o link
+`releases/latest` do README continua apontando para a versão mais nova.
