@@ -17,6 +17,20 @@ pub fn set(cmd: Option<(&Path, &[String])>) -> Result<(), String> {
     imp::set(cmd).map_err(|e| format!("não deu para abrir junto com o sistema: {e}"))
 }
 
+/// Grava só se o conteúdo mudou. O hub chama `set` toda vez que abre; no macOS, regravar o
+/// LaunchAgent (mesmo igual) faz o sistema avisar de novo "arkan-watch pode rodar em segundo
+/// plano", ao abrir o Arkan e no login seguinte.
+#[cfg(unix)]
+fn write_if_changed(p: &Path, body: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(p).is_ok_and(|old| old == body) {
+        return Ok(());
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(p, body)
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use super::ID;
@@ -56,10 +70,7 @@ mod imp {
 </plist>
 "#
         );
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&p, body)
+        super::write_if_changed(&p, &body)
     }
 }
 
@@ -108,10 +119,7 @@ mod imp {
         let body = format!(
             "[Desktop Entry]\nType=Application\nName=Arkan (controle)\nComment=Abre o Arkan com o botão central do controle\nExec={exec}\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
         );
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&p, body)
+        super::write_if_changed(&p, &body)
     }
 }
 
@@ -179,6 +187,21 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn same_content_is_not_rewritten() {
+        let dir = std::env::temp_dir().join(format!("arkan-autostart-{}", std::process::id()));
+        let p = dir.join("item");
+        super::write_if_changed(&p, "a").unwrap();
+        let t = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::write_if_changed(&p, "a").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), t);
+        super::write_if_changed(&p, "b").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "b");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn desktop_quoting() {
