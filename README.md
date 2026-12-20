@@ -47,6 +47,30 @@ fórum nenhum.
 
 > O Arkan não vem com jogos e não baixa jogos comerciais. Use os seus.
 
+## Por que o Arkan?
+
+É como ter um console moderno dos jogos antigos no seu computador: você liga, escolhe o jogo
+com o controle e joga. O Arkan cuida de tudo o que antes pedia tutorial e fórum.
+
+O RetroArch é poderoso, mas é uma central de configurações. ES-DE, Batocera e LaunchBox são
+vitrines bonitas que abrem outro programa para jogar. O OpenEmu é simples, mas pensado para
+mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
+
+- **Zero configuração de verdade.** Ele acha os jogos até pelo conteúdo (nome ou extensão
+  errados não atrapalham), pega a BIOS sozinho, baixa as capas, recomenda a resolução para a
+  sua tela e liga os ajustes que cada jogo precisa, mostrando o porquê.
+- **Do menu ao jogo, é o mesmo console.** O menu durante o jogo é do próprio Arkan, com o mesmo
+  visual e o mesmo controle; o "Continuar" volta exatamente onde você parou; ⌂ três vezes abre
+  o Arkan; dá para mudar o volume do computador e ver a bateria do controle sem sair do sofá.
+- **Feito para quem joga, não para quem configura.** Em português, sem jargão, tudo pelo
+  controle (ou teclado, ou mouse) e sem janelas do sistema no caminho.
+- **Controles do mundo real.** Trata o que os outros ignoram, como controles no modo Switch
+  que mandam bateria falsa ou botões trocados, e a zona morta dos analógicos.
+- **PS2 que roda bem no Mac com Apple Silicon,** com o emulador já dentro do app e ajustes de
+  desempenho.
+- **Extras de console moderno:** conquistas (RetroAchievements, até sem internet), saves em
+  vários computadores, jogos livres para baixar e proteção de tela com os seus jogos.
+
 <table>
   <tr>
     <td width="50%"><img src="docs/imagens/inicio.jpg" alt="Tela inicial com os jogos em fila, separados por console"></td>
