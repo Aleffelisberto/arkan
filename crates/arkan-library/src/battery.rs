@@ -1,15 +1,34 @@
-//! Bateria do computador, para o menu do jogo e o aviso de bateria fraca.
-//! Lida numa thread a cada minuto: no Mac pelo `pmset`, no Linux pelo /sys.
+//! Bateria do computador, para o menu do jogo, o aviso de bateria fraca e o topo do hub.
+//! Lida numa thread a cada minuto: no Mac pelo `pmset`, no Linux pelo /sys e no Windows pelo
+//! `GetSystemPowerStatus`.
 //! Computador sem bateria (desktop) fica `None` e o menu não mostra nada.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Battery {
     pub pct: u8,
     /// na tomada (carregando ou já cheia)
     pub plugged: bool,
+}
+
+/// Carga de um controle (Linux e Windows pelo gilrs; no macOS pelo GameController ou pelo
+/// próprio relatório do modo Switch). `pct` falta no controle com fio, que não tem bateria.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Pad {
+    /// nome curto, para saber qual é qual ("Xbox", "DualSense", "GameSir")
+    pub name: String,
+    pub pct: Option<u8>,
+    /// no cabo: carregando, carregado ou com fio
+    pub plugged: bool,
+}
+
+impl Pad {
+    /// Fraca e fora do cabo.
+    pub fn low(&self) -> bool {
+        !self.plugged && self.pct.is_some_and(|p| p <= LOW)
+    }
 }
 
 /// Abaixo disso, e fora da tomada, o Arkan avisa.
@@ -18,7 +37,7 @@ pub const LOW: u8 = 20;
 pub fn watch() -> Arc<Mutex<Option<Battery>>> {
     let shared = Arc::new(Mutex::new(read()));
     let out = shared.clone();
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
+    if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(60));
             let b = read();
@@ -51,7 +70,34 @@ pub fn read() -> Option<Battery> {
         }
         None
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemPowerStatus {
+            ac_line_status: u8,
+            battery_flag: u8,
+            battery_life_percent: u8,
+            system_status_flag: u8,
+            battery_life_time: u32,
+            battery_full_life_time: u32,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemPowerStatus(s: *mut SystemPowerStatus) -> i32;
+        }
+        let mut st = SystemPowerStatus::default();
+        // SAFETY: a estrutura tem o layout de SYSTEM_POWER_STATUS e vive durante a chamada
+        if unsafe { GetSystemPowerStatus(&mut st) } == 0 {
+            return None;
+        }
+        // 128: sem bateria (desktop); 255: não sabe. A porcentagem 255 também é "não sabe"
+        if st.battery_flag & 128 != 0 || st.battery_flag == 255 || st.battery_life_percent > 100 {
+            return None;
+        }
+        Some(Battery { pct: st.battery_life_percent, plugged: st.ac_line_status == 1 })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     None
 }
 

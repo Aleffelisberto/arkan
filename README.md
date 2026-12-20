@@ -47,6 +47,10 @@ fórum nenhum.
 - 🏆 **RetroAchievements.** Conquistas durante o jogo, até sem internet (elas sobem depois).
 - ☁️ **Saves em vários computadores.** Aponte uma pasta do Dropbox, iCloud ou Syncthing e os
   saves andam junto.
+- 🛋️ **Cara de console.** Abre em tela cheia com uma abertura curtinha, tem menu rápido no
+  botão central (repouso, sair, atalhos), proteção de tela com os seus jogos e até um
+  navegador de pastas que anda com o controle. Segure o botão central durante o jogo para ver
+  todos os atalhos.
 - 🔋 **Fica de olho na bateria** do notebook e avisa antes de acabar.
 
 ## Começando
@@ -75,8 +79,9 @@ No hub: direcional ou setas para andar, **A**/Enter para escolher, **B**/Esc par
 **LB**/**RB** (ou Q/E) para trocar de console. Num campo de texto, o A abre um teclado na tela.
 
 Durante o jogo, o **botão central** do controle (ou Esc) pausa e abre o menu do Arkan: salvar,
-carregar, filtros, resolução, conquistas e sair. Atalhos rápidos: **Select + RB** salva e
-**Select + LB** carrega.
+carregar, filtros, resolução, conquistas e sair. Atalhos rápidos: **Select + RB** salva,
+**Select + LB** carrega e **Select + Y** (△ no PlayStation) liga e desliga a tela cheia, no
+jogo e no hub. Nada de levantar do sofá.
 
 <details>
 <summary>Teclado durante o jogo</summary>

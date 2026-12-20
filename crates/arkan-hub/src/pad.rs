@@ -22,6 +22,34 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// Carga dos controles, de duas fontes: o gilrs (Linux e Windows) e o relatório do modo Switch.
+/// No Mac, o app lê o GameController (aqui não dá: o hub não é um app com janela) e entrega
+/// direto à página.
+#[derive(Default)]
+struct Powers {
+    gilrs: Vec<(String, arkan_pad::Power)>,
+    switch: Option<(String, arkan_pad::Power)>,
+    /// nome do controle no modo Switch, que chega antes da carga
+    switch_name: String,
+}
+
+static POWER: Mutex<Powers> = Mutex::new(Powers { gilrs: Vec::new(), switch: None, switch_name: String::new() });
+
+fn powers() -> std::sync::MutexGuard<'static, Powers> {
+    POWER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Carga de cada controle que diz a sua, para o topo do hub.
+pub fn power() -> Vec<arkan_library::battery::Pad> {
+    let p = powers();
+    p.gilrs
+        .iter()
+        .chain(&p.switch)
+        .map(|(n, p)| arkan_library::battery::Pad { name: arkan_pad::short_name(n), pct: p.pct, plugged: p.plugged })
+        .collect()
+}
+
 /// Conta as mudanças: a página espera a próxima (`wait`) em vez de perguntar sem parar.
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGED: Condvar = Condvar::new();
@@ -75,10 +103,16 @@ pub fn spawn() {
         arkan_pad::Event::Axis(..) => {}
         arkan_pad::Event::Connected(n) => {
             println!("controle conectado: {n}");
+            powers().switch_name = n.clone();
             with(|s| s.name = Some(n));
+        }
+        arkan_pad::Event::Power(p) => {
+            let mut g = powers();
+            g.switch = Some((g.switch_name.clone(), p));
         }
         arkan_pad::Event::Disconnected => {
             println!("controle desconectado");
+            powers().switch = None;
             with(|s| *s = State::default());
         }
     });
@@ -95,7 +129,17 @@ pub fn spawn() {
             println!("controle: {n}");
             with(|s| s.name = Some(n));
         }
+        let mut next_power = std::time::Instant::now();
         loop {
+            // a carga muda devagar: relida a cada 5 s (no macOS o gilrs não sabe e fica vazio)
+            if std::time::Instant::now() >= next_power {
+                next_power = std::time::Instant::now() + Duration::from_secs(5);
+                powers().gilrs = g
+                    .gamepads()
+                    .filter(|(_, gp)| gp.is_connected() && !arkan_pad::ours(gp.vendor_id(), gp.product_id()))
+                    .filter_map(|(_, gp)| arkan_pad::Power::from_gilrs(gp.power_info()).map(|p| (gp.name().to_string(), p)))
+                    .collect();
+            }
             while let Some(ev) = g.next_event_blocking(Some(Duration::from_millis(500))) {
                 use gilrs::{Axis, EventType};
                 let gp = g.gamepad(ev.id);

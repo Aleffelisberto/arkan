@@ -7,6 +7,7 @@
 //! - [`materialize`] extrai o jogo de um `.zip` para a pasta de cache quando o
 //!   core precisa de um arquivo de verdade no disco.
 
+pub mod battery;
 pub mod compat;
 mod disc;
 mod sevenz;
@@ -154,6 +155,13 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<Game>) {
             out.push(g);
         }
     }
+}
+
+/// Parece arquivo de jogo pela extensão (inclui .zip e .7z, que podem ter um dentro).
+/// Só uma estimativa rápida para o navegador de pastas; quem decide é o `scan`.
+pub fn looks_like_game(p: &Path) -> bool {
+    let e = ext_of(p);
+    Console::from_ext(&e).is_some() || e == "zip" || e == "7z"
 }
 
 fn ext_of(p: &Path) -> String {
@@ -776,6 +784,12 @@ pub struct Video {
     pub rumble: bool,
     /// PS2: widescreen 16:9 nos jogos que têm o patch, se o jogo não tiver o seu ajuste.
     pub widescreen: bool,
+    /// O app do Arkan abre em tela cheia ("modo console").
+    pub hub_fullscreen: bool,
+    /// Minutos parado no hub até a proteção de tela (0: nunca).
+    pub screensaver_min: u32,
+    /// Abertura curta (logo e som) ao abrir o Arkan.
+    pub boot_intro: bool,
 }
 
 impl Default for Video {
@@ -796,6 +810,9 @@ impl Default for Video {
             ps2_bios_intro: false,
             rumble: true,
             widescreen: false,
+            hub_fullscreen: true,
+            screensaver_min: 5,
+            boot_intro: true,
         }
     }
 }

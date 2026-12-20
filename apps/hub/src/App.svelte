@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video } from './lib/api'
+  import { api, tilde, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video, type PadPower } from './lib/api'
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
   import { snd, sfxOn, setSfx, unlockAudio } from './lib/sound'
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
   import { watchMarquee } from './lib/marquee'
+  import Boot from './lib/Boot.svelte'
+  import FolderBrowser from './lib/FolderBrowser.svelte'
+  import { glow } from './lib/smoothbg'
   import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
   type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game'
@@ -26,6 +29,15 @@
 
   // o estado vem inteiro do servidor a cada poucos segundos: sem proxy profundo
   let st = $state.raw<State | null>(null)
+  // atalhos de teclado que mudam no Mac (o sistema fica com o F11)
+  const isMac = /Mac/.test(navigator.userAgent)
+  // carga dos controles que o macOS conhece: o app do Mac lê no GameController e entrega aqui
+  // (o hub não consegue). Quando vem, vale mais que a do hub, que no Mac só vê o modo Switch
+  let sysPads = $state.raw<PadPower[]>([])
+  ;(window as unknown as { arkanPadPower: (p: PadPower[]) => void }).arkanPadPower = (p) => {
+    if (JSON.stringify(p) !== JSON.stringify(sysPads)) sysPads = p
+  }
+  const pads = $derived(sysPads.length ? sysPads : (st?.pads ?? []))
   let stack = $state<Scr[]>(['home'])
   const top = $derived(stack[stack.length - 1])
   let con = $state<Con>('Todos')
@@ -50,8 +62,79 @@
   let music = $state(musicOn())
   let hidden = $state(document.hidden)
 
+  // ---------------------------------------------------------------- modo console
+  // abertura: espera o estado para saber se está ligada
+  let boot = $state<'wait' | 'on' | 'off'>('wait')
+  // menu rápido (botão central do controle, ou Esc na tela inicial); 'keys': lista de atalhos
+  let qmenu = $state<null | 'main' | 'keys'>(null)
+  // navegador de pastas que funciona com o controle
+  let browsing = $state(false)
+  let fb: FolderBrowser | undefined = $state()
+  // cursor some enquanto a pessoa usa o controle e volta ao mexer o mouse
+  let cursorOff = $state(false)
+  // proteção de tela: jogo em destaque agora (null: desligada)
+  let saver = $state<Game | null>(null)
+  let lastInput = Date.now()
+  const ipc = (window as unknown as { ipc?: { postMessage: (m: string) => void } }).ipc
+
+  function openQ() {
+    if (st?.playing || browsing) return
+    snd('ok')
+    qmenu = 'main'
+    setTimeout(refocus, 30)
+  }
+  function closeQ() {
+    snd('back')
+    qmenu = null
+    setTimeout(refocus, 30)
+  }
+  async function power(a: 'sleep') {
+    snd('ok')
+    qmenu = null
+    try {
+      await api.power(a)
+    } catch (e) {
+      say((e as Error).message, true)
+    }
+    refocus()
+  }
+  function quitApp() {
+    snd('back')
+    ipc?.postMessage('quit')
+  }
+
+  // qualquer aperto conta como "alguém está aí"; com a proteção ligada, só acorda
+  function touched(): boolean {
+    lastInput = Date.now()
+    if (!saver) return false
+    const g = saver
+    saver = null
+    // volta para a tela inicial com o jogo que estava passando em destaque
+    const i = row.findIndex((it) => it.kind === 'game' && it.g.id === g.id)
+    if (i >= 0 && top === 'home') select(i)
+    setTimeout(refocus, 30)
+    return true
+  }
+  function saverTick() {
+    const min = st?.video.screensaver_min ?? 0
+    if (saver) {
+      saver = pickSaver(saver)
+      return
+    }
+    if (!min || st?.playing || osk || boot !== 'off' || capturing || !games.length || hidden) return
+    if (Date.now() - lastInput >= min * 60_000) {
+      qmenu = null
+      saver = pickSaver(null)
+    }
+  }
+  function pickSaver(prev: Game | null): Game {
+    const pool = games.length > 1 && prev ? games.filter((g) => g.id !== prev.id) : games
+    return pool[Math.floor(Math.random() * pool.length)]
+  }
+
   // tela "ajustes"
-  const CATS = ['Biblioteca', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
+  const SAVER_STEPS = [5, 10, 30, 0]
+  const CATS = ['Biblioteca', 'Sistema', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
   type Cat = (typeof CATS)[number]
   let cat = $state<Cat>('Biblioteca')
   let confirmClear = $state(false)
@@ -199,6 +282,8 @@
   function root(): HTMLElement | null {
     if (osk) return document.getElementById('osk')
     if (st?.playing) return document.getElementById('s-playing')
+    if (browsing) return document.getElementById('browse')
+    if (qmenu) return document.getElementById('qmenu')
     return document.getElementById('s-' + top)
   }
 
@@ -207,7 +292,8 @@
     const r = root()
     if (!r) return
     const el =
-      (top === 'home' && !st?.playing ? r.querySelector<HTMLElement>(`[data-tile="${cur}"]`) : null) ??
+      (browsing ? r.querySelector<HTMLElement>('.use') : null) ??
+      (top === 'home' && !st?.playing && !qmenu ? r.querySelector<HTMLElement>(`[data-tile="${cur}"]`) : null) ??
       (top === 'set' ? r.querySelector<HTMLElement>('[data-cat].on') : null) ??
       (top === 'ach' ? r.querySelector<HTMLElement>('[data-ag].on') : null) ??
       r.querySelector<HTMLElement>('[data-f]')
@@ -230,9 +316,31 @@
     api.suggest().then((x) => (sugg = x)).catch(() => (sugg = sugg ?? []))
   }
 
+  // Select + Y no controle (ou F11 no navegador; no Mac o sistema fica com o F11): no app pede à
+  // janela nativa, no navegador usa a API da página
+  function toggleFullscreen() {
+    snd('ok')
+    const ipc = (window as unknown as { ipc?: { postMessage: (m: string) => void } }).ipc
+    if (ipc) ipc.postMessage('fullscreen')
+    else if (document.fullscreenElement) document.exitFullscreen()
+    else document.documentElement.requestFullscreen().catch(() => {})
+  }
+
   function back() {
     if (osk) return closeOsk()
     if (st?.playing) return
+    if (qmenu === 'keys') {
+      snd('back')
+      qmenu = 'main'
+      return setTimeout(refocus, 30)
+    }
+    if (qmenu) return closeQ()
+    if (browsing) {
+      if (fb?.up()) return
+      snd('back')
+      browsing = false
+      return setTimeout(refocus, 30)
+    }
     if (document.activeElement instanceof HTMLInputElement) {
       document.activeElement.blur()
       refocus()
@@ -375,6 +483,15 @@
 
   // seletor de pastas do sistema (Finder no Mac); cancelar não faz nada
   let picking = $state(false)
+  function openBrowser() {
+    if (busy) return
+    snd('ok')
+    browsing = true
+  }
+  function browsed(path: string) {
+    browsing = false
+    void addFolder(path, tilde(path))
+  }
   async function pickAndAdd() {
     if (busy) return
     snd('ok')
@@ -390,7 +507,6 @@
     }
     if (path) await addFolder(path, tilde(path))
   }
-  const tilde = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, '~')
   // sugestões que ainda não estão na biblioteca e têm jogo
   const freshSugg = $derived((sugg ?? []).filter((s) => !s.added && s.count > 0))
 
@@ -632,6 +748,13 @@
 
   function onKey(e: KeyboardEvent) {
     usingPad = false
+    cursorOff = false
+    if (touched()) return e.preventDefault()
+    if (boot === 'on') {
+      e.preventDefault()
+      boot = 'off'
+      return
+    }
     if (launching || capturing) return
     // atalhos com Cmd/Ctrl/Alt ficam para o navegador (copiar, colar, recarregar)
     if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -655,7 +778,7 @@
     const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
     const map: Record<string, () => void> = {
       ArrowLeft: () => move('l'), ArrowRight: () => move('r'), ArrowUp: () => move('u'), ArrowDown: () => move('d'),
-      Enter: () => press(), ' ': () => press(), Escape: back, Backspace: back,
+      Enter: () => press(), ' ': () => press(), Escape: () => (stack.length < 2 && !qmenu && !browsing && !st?.playing ? openQ() : back()), Backspace: back, F11: toggleFullscreen,
       ...(cons ? { q: () => cycle(-1), e: () => cycle(1), PageUp: () => cycle(-1), PageDown: () => cycle(1) } : {}),
     }
     const f = map[k]
@@ -686,6 +809,8 @@
       if (hp.has('LeftTrigger')) down.add('lb')
       if (hp.has('RightTrigger')) down.add('rb')
       if (hp.has('Start')) down.add('start')
+      if (hp.has('Select')) down.add('select')
+      if (hp.has('Mode')) down.add('home')
       for (const p of pads) {
         if (!p) continue
         const b = (i: number) => !!p.buttons[i]?.pressed
@@ -701,8 +826,13 @@
         if (b(4)) down.add('lb')
         if (b(5)) down.add('rb')
         if (b(9)) down.add('start')
+        if (b(8)) down.add('select')
+        if (b(16)) down.add('home')
       }
-      if (down.size) usingPad = true
+      if (down.size) {
+        usingPad = true
+        cursorOff = true
+      }
       for (const k of [...held.keys()]) if (!down.has(k)) held.delete(k)
       for (const k of down) {
         const since = held.get(k)
@@ -710,8 +840,17 @@
         if (since == null || repeat) {
           held.set(k, since == null ? t : t - 270)
           if (launching || capturing || !document.hasFocus()) continue
+          if (touched()) continue
+          if (boot === 'on') {
+            boot = 'off'
+            continue
+          }
           const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
-          if (k === 'a') press(true)
+          if (k === 'y' && down.has('select')) toggleFullscreen()
+          else if (k === 'home') qmenu ? closeQ() : openQ()
+          // Start também abre: no Windows (XInput) o botão central nem chega ao Arkan
+          else if (k === 'start' && !osk && !st?.playing && !browsing) qmenu ? closeQ() : openQ()
+          else if (k === 'a') press(true)
           else if (k === 'b') back()
           else if (osk && k === 'x') oskKey?.('⌫')
           else if (osk && k === 'y') oskKey?.(' ')
@@ -758,7 +897,15 @@
     tickClock()
     const ci = setInterval(tickClock, 10000)
     addEventListener('focus', refresh)
+    const saverIv = setInterval(saverTick, 9000)
+    const onPointer = () => {
+      cursorOff = false
+      touched()
+    }
+    addEventListener('pointermove', onPointer)
+    addEventListener('pointerdown', onPointer)
     refresh().then(() => {
+      boot = st?.video.boot_intro === false ? 'off' : 'on'
       if (!games.length) select(0)
       // atalho de desenvolvimento: /#ajustes, /#Vídeo... abre direto na tela
       const h = decodeURIComponent(location.hash.slice(1))
@@ -766,6 +913,7 @@
         stack = ['home', 'set']
         if (h !== 'ajustes') cat = h as Cat
       } else if (h === 'conquistas') openAch()
+      else if (h === 'protecao') setTimeout(() => (saver = pickSaver(null)), 2500)
       refocus()
       poll()
       // primeira abertura: recomenda widescreen e resoluções para esta tela
@@ -777,6 +925,9 @@
     const stopMarquee = watchMarquee(document.getElementById('app')!)
     return () => {
       stopMarquee()
+      clearInterval(saverIv)
+      removeEventListener('pointermove', onPointer)
+      removeEventListener('pointerdown', onPointer)
       removeEventListener('resize', fit)
       clearInterval(ci)
       document.removeEventListener('visibilitychange', onVis)
@@ -789,7 +940,12 @@
   const no = $derived(usingPad ? 'B' : 'Esc')
   const hints = $derived(
     top === 'home'
-      ? [{ b: ok, t: selGame ? (selGame.has_resume ? 'Continuar' : 'Jogar') : sel?.kind === 'add' ? 'Adicionar jogos' : 'Abrir', f: () => press() }]
+      ? qmenu || browsing
+        ? [{ b: no, t: 'Voltar', f: back }, { b: ok, t: 'Escolher', f: () => press() }]
+        : [
+            { b: usingPad ? 'Start' : 'Esc', t: 'Menu', f: openQ },
+            { b: ok, t: selGame ? (selGame.has_resume ? 'Continuar' : 'Jogar') : sel?.kind === 'add' ? 'Adicionar jogos' : 'Abrir', f: () => press() },
+          ]
       : top === 'lib'
         ? [{ b: no, t: 'Voltar', f: back }, { b: ok, t: 'Jogar', f: () => press() }]
         : [
@@ -819,12 +975,27 @@
   </div>
 {/snippet}
 
-{#snippet addTile(big = false)}
-  <div class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></div>
-  <div>Adicionar jogos<small>{big ? 'escolha uma pasta' : 'pasta ou arquivo'}</small></div>
+{#snippet bat(b: { pct: number; plugged: boolean })}
+  <!-- bateria do computador: vermelha quando fraca e fora da tomada -->
+  <i class="bat" class:low={!b.plugged && b.pct <= 20} class:plug={b.plugged} title={b.plugged ? 'na tomada' : 'na bateria'}>
+    <b><u style="width:{Math.max(8, Math.min(100, b.pct))}%"></u></b>{b.pct}%{#if b.plugged}<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z" /></svg>{/if}
+  </i>
 {/snippet}
 
-<div id="stage">
+{#snippet padbat(p: PadPower, n: number | null)}
+  <!-- um controle: número (com mais de um) e nome, para saber qual é qual; verde no cabo,
+       vermelho fraco; "com fio" quando não tem bateria -->
+  <i class="bat pad" class:low={!p.plugged && p.pct != null && p.pct <= 20} class:plug={p.plugged} title={p.pct == null ? 'controle com fio' : p.plugged ? 'controle carregando' : 'bateria do controle'}>
+    <svg class="pg" viewBox="0 0 24 16"><path d="M7 1h10a6 6 0 0 1 6 6v2.5a5.5 5.5 0 0 1-9.6 3.6L12.6 12h-1.2l-.8 1.1A5.5 5.5 0 0 1 1 9.5V7a6 6 0 0 1 6-6Z" /><circle cx="7.5" cy="6.5" r="1.6" /><circle cx="16.5" cy="6.5" r="1.6" /></svg><em>{#if n}<span class="n">{n}</span>{/if}{p.name}</em>{p.pct == null ? 'com fio' : `${p.pct}%`}
+  </i>
+{/snippet}
+
+{#snippet addTile()}
+  <div class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></div>
+  <div>Adicionar jogos</div>
+{/snippet}
+
+<div id="stage" class:nocursor={cursorOff}>
   <div id="app" style="transform:scale({scale})">
     <!-- ======================================================= INÍCIO -->
     <section class="scr" class:on={top === 'home'} class:under={top !== 'home'} id="s-home">
@@ -855,6 +1026,9 @@
         </div>
         <div class="st">
           <small><i class:off={missingCores.length > 0}></i>{missingCores.length ? `emulador de ${missingCores.join(', ')} baixa no 1º jogo` : 'pronto para jogar'}</small>
+          <!-- um controle embaixo do outro: lado a lado, três já empurravam o resto do topo -->
+          {#if pads.length}<span class="pads">{#each pads as p, i (i)}{@render padbat(p, pads.length > 1 ? i + 1 : null)}{/each}</span>{/if}
+          {#if st?.battery}{@render bat(st.battery)}{/if}
           <span>{clock}</span>
         </div>
       </div>
@@ -881,7 +1055,7 @@
                 <Cover game={it.g} />
                 <span class="badge">{it.g.console}</span>
               {:else if it.kind === 'add'}
-                {@render addTile(!games.length)}
+                {@render addTile()}
               {:else}
                 <div><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg>Ver todos · {filtered.length}</div>
               {/if}
@@ -946,7 +1120,7 @@
                 </button>
               {/if}
               {#if !gameHasSettings(selGame)}
-                <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
+                <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo ({usingPad ? 'botão central ou Start + Select' : 'Esc'})</div>
               {/if}
             </div>
           </div>
@@ -983,7 +1157,7 @@
 
     <!-- ======================================================= BIBLIOTECA -->
     <section class="scr" class:on={top === 'lib'} class:under={top === 'add' && stack.includes('lib')} id="s-lib">
-      <div class="shade" style="background:radial-gradient(ellipse at 30% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.3, rgb: [26, 26, 34] }}></div>
       <div class="lhead">
         <h1>Biblioteca</h1>
         <span class="tag o">{filtered.length} {filtered.length == 1 ? 'jogo' : 'jogos'}</span>
@@ -1014,7 +1188,7 @@
 
     <!-- ======================================================= CONQUISTAS -->
     <section class="scr" class:on={top === 'ach'} class:under={top === 'set' && stack.includes('ach')} id="s-ach">
-      <div class="shade" style="background:radial-gradient(ellipse at 70% 0%,rgb(34,29,18) 0%,rgb(26,22,14) 10%,rgb(18,15,10) 20%,rgb(12,10,6) 30%,rgb(7,6,4) 40%,rgb(4,3,2) 50%,rgb(2,1,1) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.7, rgb: [34, 29, 18] }}></div>
       <div class="lhead">
         <h1>Conquistas</h1>
         {#if ach?.user}
@@ -1083,7 +1257,7 @@
 
     <!-- ======================================================= ADICIONAR -->
     <section class="scr" class:on={top === 'add'} id="s-add">
-      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.5, rgb: [26, 26, 34] }}></div>
       <div class="aw">
         <h1>Adicionar jogos</h1>
         <p class="lead">Mostre onde seus jogos estão guardados. O Arkan reconhece cada um sozinho e coloca na biblioteca com capa.</p>
@@ -1108,10 +1282,11 @@
             <button class="btn" data-f onclick={() => { snd('back'); added = null; setTimeout(refocus, 30) }}>Outra pasta</button>
           </div>
         {:else}
-          <button class="pick" data-f disabled={busy} onclick={pickAndAdd}>
+          <button class="pick" data-f disabled={busy} onclick={openBrowser}>
             <span class="ico"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M12 11v5M9.5 13.5h5" /></svg></span>
-            <span><b>{picking ? 'Esperando você escolher…' : busy ? 'Procurando jogos…' : 'Escolher pasta'}</b>Abre a janela de pastas do computador. Pode ser a pasta que tem tudo misturado.</span>
+            <span><b>{picking ? 'Esperando você escolher…' : busy ? 'Procurando jogos…' : 'Escolher pasta'}</b>Ande pelas pastas do computador com o controle. Pode ser a pasta que tem tudo misturado.</span>
           </button>
+          <button class="finder" tabindex="-1" disabled={busy} onclick={pickAndAdd}>ou abrir o {navigator.platform.startsWith('Mac') ? 'Finder' : 'seletor do sistema'}</button>
 
           {#if sugg === null}
             <h3>Sugestões</h3>
@@ -1153,17 +1328,17 @@
 
     <!-- ======================================================= AJUSTES DO JOGO -->
     <section class="scr" class:on={top === 'game'} id="s-game">
-      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.5, rgb: [26, 26, 34] }}></div>
       {#if selGame}
         <div class="aw">
           <h1>Ajustes do jogo</h1>
           <p class="lead">{selGame.title} · valem só para este jogo; o resto segue os ajustes gerais de vídeo.</p>
           {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
             <!-- travada pelo ajuste automático: mostra a real e não muda -->
-            <div class="opt ro">
+            <button class="opt ro" data-f>
               <div><b>Resolução</b>fixa enquanto o ajuste automático estiver ligado</div>
               <span class="val">{resLabel(fixedRes(selGame)!)}</span>
-            </div>
+            </button>
           {:else if resSteps(selGame.console).length}
             <button class="opt" data-f onclick={() => cycleRes(selGame!)}>
               <div><b>Resolução</b>{selGame.settings.resolution != null ? 'escolhida para este jogo' : 'segue a geral do console'} · aperte para trocar</div>
@@ -1194,7 +1369,7 @@
 
     <!-- ======================================================= AJUSTES -->
     <section class="scr" class:on={top === 'setup'} id="s-setup">
-      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.5, rgb: [26, 26, 34] }}></div>
       <div class="aw">
         <h1>Ajustar para a sua tela</h1>
         <p class="lead">
@@ -1221,7 +1396,7 @@
     </section>
 
     <section class="scr" class:on={top === 'set'} class:under={top === 'add' && stack.includes('set')} id="s-set">
-      <div class="shade" style="background:radial-gradient(ellipse at 20% 0%,rgb(26,26,34) 0%,rgb(20,20,26) 10%,rgb(14,14,18) 20%,rgb(9,9,12) 30%,rgb(6,6,7) 40%,rgb(3,3,4) 50%,rgb(1,1,2) 59%,rgb(0,0,0) 69%,rgb(0,0,0) 80%)"></div>
+      <div class="shade" use:glow={{ x: 0.2, rgb: [26, 26, 34] }}></div>
       <div class="swrap">
         <div class="scat">
           <h1 class="stitle">Ajustes</h1>
@@ -1229,6 +1404,7 @@
             <button class="si" class:on={cat === c} data-f data-cat={c} onfocus={() => { if (cat !== c) { cat = c; confirmClear = false; confirmRemove = null } }} onclick={() => (cat = c)}>{c}</button>
           {/each}
         </div>
+        {#key cat}
         <div class="spanel">
           {#if cat === 'Biblioteca'}
             <h2>Biblioteca</h2>
@@ -1247,13 +1423,28 @@
               <div><b>Esvaziar biblioteca</b>esquece as pastas; arquivos, saves e tempo de jogo ficam no disco</div>
               <span class="val">{confirmClear ? 'aperte de novo para confirmar' : ''}</span>
             </button>
+          {:else if cat === 'Sistema'}
+            <h2>Sistema</h2>
+            <button class="opt" data-f onclick={() => setVideo({ hub_fullscreen: !st?.video.hub_fullscreen })}>
+              <div><b>Abrir o Arkan em tela cheia</b>como um console: sem as barras do computador · Select + Y entra e sai a qualquer hora</div><span class="tg" class:on={st?.video.hub_fullscreen}></span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ boot_intro: !st?.video.boot_intro })}>
+              <div><b>Abertura ao ligar</b>o logo do Arkan com um som curto · qualquer botão pula</div><span class="tg" class:on={st?.video.boot_intro}></span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ screensaver_min: SAVER_STEPS[(SAVER_STEPS.indexOf(st?.video.screensaver_min ?? 5) + 1) % SAVER_STEPS.length] })}>
+              <div><b>Proteção de tela</b>parado na tela inicial, mostra seus jogos um por um · protege TVs que marcam a imagem</div>
+              <span class="val">{st?.video.screensaver_min ? `${st.video.screensaver_min} min` : 'nunca'}</span>
+            </button>
+            <button class="opt" data-f onclick={() => { snd('ok'); qmenu = 'keys'; setTimeout(refocus, 30) }}>
+              <div><b>Atalhos do controle</b>tudo o que dá para fazer sem levantar do sofá</div><span class="val">›</span>
+            </button>
           {:else if cat === 'Vídeo'}
             <h2>Vídeo</h2>
             <button class="opt" data-f onclick={() => setVideo({ scanlines: !st?.video.scanlines })}>
               <div><b>Scanlines</b>linhas finas como numa TV de tubo</div><span class="tg" class:on={st?.video.scanlines}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ fullscreen: !st?.video.fullscreen })}>
-              <div><b>Abrir em tela cheia</b>o jogo já começa ocupando a tela toda</div><span class="tg" class:on={st?.video.fullscreen}></span>
+              <div><b>Abrir em tela cheia</b>o jogo já começa ocupando a tela toda · Select + Y no controle entra e sai da tela cheia a qualquer hora, no Arkan e no jogo</div><span class="tg" class:on={st?.video.fullscreen}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ scale: (st?.video.scale ?? 3) >= 5 ? 2 : (st?.video.scale ?? 3) + 1 })}>
               <div><b>Tamanho da janela</b>em múltiplos da resolução original · 256×224 no SNES</div><span class="val">{st?.video.scale ?? 3}×</span>
@@ -1307,11 +1498,11 @@
           {:else if cat === 'Sincronização'}
             <h2>Sincronização de saves</h2>
             {#if st?.sync.dir}
-              <div class="opt ro">
+              <button class="opt ro" data-f>
                 <div><b class="mono">{home(st.sync.dir)}</b>{st.sync.error ?? (st.sync.last ? `última vez ${ago(st.sync.last)} · ${st.sync.pulled} trazidos, ${st.sync.pushed} levados` : 'ainda não sincronizou')}</div>
                 <span class="val" class:okv={!st.sync.error} class:dimv={!!st.sync.error}>{st.sync.error ? 'erro' : 'ligada'}</span>
-              </div>
-              <button class="opt" data-f onclick={syncNow} disabled={syncBusy}><div><b>Sincronizar agora</b>o Arkan já sincroniza ao abrir o hub, antes e depois de cada jogo</div><span class="val">{syncBusy ? '…' : '↻'}</span></button>
+              </button>
+              <button class="opt" data-f onclick={syncNow} disabled={syncBusy}><div><b>Sincronizar agora</b>o Arkan já sincroniza sozinho ao abrir e antes e depois de cada jogo</div><span class="val">{syncBusy ? '…' : '↻'}</span></button>
               <button class="opt" data-f onclick={() => setSync(null)}><div><b>Desligar</b>os saves continuam nos dois lugares</div><span class="val dimv">desligar</span></button>
             {:else}
               <label class="li path"><span class="lab">Pasta</span><input data-f data-enter="sync" bind:value={syncInput} placeholder="~/Dropbox/Arkan" spellcheck="false" aria-label="Pasta de sincronização" /></label>
@@ -1324,12 +1515,12 @@
               <div><b>Música de fundo</b>uma melodia calma, composta na hora, enquanto você escolhe o jogo · some quando o jogo abre</div><span class="tg" class:on={music}></span>
             </button>
             <button class="opt" data-f onclick={toggleSound}>
-              <div><b>Efeitos sonoros do hub</b>sons ao navegar, abrir e voltar</div><span class="tg" class:on={sound}></span>
+              <div><b>Efeitos sonoros</b>sons ao navegar, abrir e voltar</div><span class="tg" class:on={sound}></span>
             </button>
           {:else if cat === 'RetroAchievements'}
             <h2>RetroAchievements</h2>
             {#if st?.ra}
-              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} {st.ra.score === 1 ? 'ponto' : 'pontos'}</div><span class="val okv">modo casual</span></div>
+              <button class="opt ro" data-f><div><b>{st.ra.username}</b>conectado · {st.ra.score} {st.ra.score === 1 ? 'ponto' : 'pontos'}</div><span class="val okv">modo casual</span></button>
               <button class="opt" data-f onclick={raLogout}><div><b>Sair da conta</b>o Arkan esquece o token de acesso</div><span class="val dimv">sair</span></button>
               <p class="snote">As conquistas aparecem durante o jogo e vão para o seu perfil em retroachievements.org.</p>
             {:else}
@@ -1349,19 +1540,20 @@
             <p class="snote">Escolha um botão do console e aperte a tecla ou o botão do controle que você quer usar. Esc, F1–F12 e o botão central do controle ficam reservados para o menu do Arkan. No N64, A fica no B do SNES e B no Y; no PS2, ✕ embaixo e ○ à direita. Vale a partir do próximo jogo aberto.</p>
           {:else}
             <h2>Sobre</h2>
-            <div class="opt ro"><div><b>Arkan</b>hub de emuladores livre e de código aberto</div><span class="val">{st?.version}</span></div>
-            <div class="opt ro"><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>N64</b>emulador Mupen64Plus-Next (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></div>
-            <div class="opt ro"><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></div>
-            <div class="opt ro"><div><b>BIOS do PS2</b>copiada das suas pastas de jogos (arquivo .bin de 4 MB)</div><span class="val" class:okv={!!st?.ps2_bios} class:dimv={!st?.ps2_bios}>{st?.ps2_bios ?? 'não encontrada'}</span></div>
-            <div class="opt ro"><div><b>Vulkan</b>usado pelo PS2{st?.vulkan ? '' : ' · no Mac: scripts/macos-vulkan.sh'}</div><span class="val" class:okv={st?.vulkan} class:dimv={!st?.vulkan}>{st?.vulkan ? 'pronto' : 'não encontrado'}</span></div>
-            <div class="opt ro"><div><b>Dados</b>saves, save states e emuladores</div><span class="val dimv mono">{home(st?.data_dir ?? '')}</span></div>
-            <div class="opt ro"><div><b>Capas</b>libretro-thumbnails</div><span class="val dimv">sem conta, sem chave</span></div>
+            <button class="opt ro" data-f><div><b>Arkan</b>seus jogos antigos com cara de console · livre e de código aberto</div><span class="val">{st?.version}</span></button>
+            <button class="opt ro" data-f><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>N64</b>emulador Mupen64Plus-Next (libretro)</div><span class="val" class:okv={st?.cores?.N64}>{st?.cores?.N64 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>GBA</b>emulador mGBA (libretro)</div><span class="val" class:okv={st?.cores?.GBA}>{st?.cores?.GBA ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
+            <button class="opt ro" data-f><div><b>BIOS do PS1</b>copiada das suas pastas de jogos (ex.: SCPH1001.BIN)</div><span class="val" class:okv={!!st?.ps1_bios} class:dimv={!st?.ps1_bios}>{st?.ps1_bios ?? 'não encontrada'}</span></button>
+            <button class="opt ro" data-f><div><b>BIOS do PS2</b>copiada das suas pastas de jogos (arquivo .bin de 4 MB)</div><span class="val" class:okv={!!st?.ps2_bios} class:dimv={!st?.ps2_bios}>{st?.ps2_bios ?? 'não encontrada'}</span></button>
+            <button class="opt ro" data-f><div><b>Vulkan</b>usado pelo PS2{st?.vulkan ? '' : ' · no Mac: scripts/macos-vulkan.sh'}</div><span class="val" class:okv={st?.vulkan} class:dimv={!st?.vulkan}>{st?.vulkan ? 'pronto' : 'não encontrado'}</span></button>
+            <button class="opt ro" data-f><div><b>Dados</b>saves, save states e emuladores</div><span class="val dimv mono">{home(st?.data_dir ?? '')}</span></button>
+            <button class="opt ro" data-f><div><b>Capas</b>libretro-thumbnails</div><span class="val dimv">sem conta, sem chave</span></button>
           {/if}
         </div>
+        {/key}
       </div>
       {@render hintbar()}
     </section>
@@ -1374,15 +1566,70 @@
           <div>
             <div class="eyebrow"><i></i>JOGANDO · {Math.floor(st.playing.for / 60)}:{String(st.playing.for % 60).padStart(2, '0')}</div>
             <h1>{st.playing.title}</h1>
-            <p>O jogo abriu numa janela própria. Esc (ou o botão central do controle) abre o menu do Arkan, com salvar, carregar e sair. O progresso do jogo é salvo sozinho ao sair.</p>
+            <p>Para pausar, aperte o botão central do controle, Start + Select ou Esc: lá tem salvar, carregar e voltar para cá. Seu progresso é guardado sozinho quando você sai.</p>
             <div class="btns">
               <button class="btn" class:danger={confirmStop} data-f onblur={() => (confirmStop = false)} onclick={forceClose}>
-                {confirmStop ? 'Aperte de novo: perde o que não foi salvo' : 'Forçar fechar'}
+                {confirmStop ? 'Aperte de novo: o que não foi salvo se perde' : 'O jogo travou? Fechar à força'}
               </button>
             </div>
           </div>
         </div>
       </div>
+    {/if}
+
+    {#if browsing}
+      <FolderBrowser bind:this={fb} onpick={browsed} onmoved={() => setTimeout(refocus, 30)} />
+      <div class="fbhints">{@render hintbar()}</div>
+    {/if}
+
+    {#if qmenu}
+      <!-- menu rápido: como o painel do botão central nos consoles -->
+      <div class="qscrim" onclick={closeQ} aria-hidden="true"></div>
+      <div class="qmenu" id="qmenu">
+        <div class="qtime">{clock}<small>{new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}{#if st?.battery} · {st.battery.pct}% de bateria{st.battery.plugged ? ', na tomada' : ''}{/if}</small></div>
+        {#if qmenu === 'main'}
+          <button class="qi" data-f onclick={closeQ}>Voltar ao Arkan</button>
+          <button class="qi" data-f onclick={() => { toggleFullscreen(); }}>Tela cheia<span>Select + Y</span></button>
+          <button class="qi" data-f onclick={() => { snd('ok'); qmenu = 'keys'; setTimeout(refocus, 30) }}>Atalhos do controle<span>›</span></button>
+          <button class="qi" data-f onclick={() => { qmenu = null; push('set') }}>Ajustes<span>›</span></button>
+          <div class="qsep"></div>
+          <button class="qi" data-f onclick={() => power('sleep')}>Repouso<span>o computador dorme</span></button>
+          {#if ipc}<button class="qi off" data-f onclick={quitApp}>Sair do Arkan</button>{/if}
+        {:else}
+          <div class="qkeys">
+            <h3>No Arkan</h3>
+            {#each [['A', 'Enter', 'escolher'], ['B', 'Esc', 'voltar'], ['LB RB', 'Q E', 'trocar de console'], ['Start ou ⌂', 'Esc na tela inicial', 'este menu'], ['Select + Y', isMac ? 'Ctrl ⌘ F' : 'F11', 'tela cheia']] as [p, k, t] (t)}
+              <div class="qk"><b>{usingPad ? p : k}</b>{t}</div>
+            {/each}
+            <h3>No jogo</h3>
+            {#each [['⌂ ou Start + Select', 'Esc', 'pausa e abre o menu'], ['segurar ⌂', 'F1', 'mostra os atalhos'], ['Select + RB', 'F2', 'salva o estado'], ['Select + LB', 'F4', 'carrega o estado'], ['Select + Y', 'F11', 'tela cheia']] as [p, k, t] (t)}
+              <div class="qk"><b>{usingPad ? p : k}</b>{t}</div>
+            {/each}
+          </div>
+          <button class="qi" data-f onclick={back}>Voltar</button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if saver}
+      <!-- proteção de tela: um jogo da biblioteca por vez, devagar -->
+      {#key saver.id}
+        <div class="saver" onclick={() => touched()} aria-hidden="true">
+          <div class="sv"><Cover game={saver} kind="Named_Snaps" fit="fill" w={1280} h={720} /></div>
+          <div class="svt">
+            <small>{saver.console}</small>
+            <h2>{saver.title}</h2>
+            <p>{saver.seconds ? `${fmtPlay(saver.seconds)} jogados · ` : ''}aperte qualquer botão</p>
+          </div>
+          <div class="svc">{clock}</div>
+        </div>
+      {/key}
+    {/if}
+
+    {#if boot === 'on'}
+      <Boot ondone={() => { boot = 'off'; refocus() }} />
+    {:else if boot === 'wait'}
+      <div class="blackout"></div>
     {/if}
 
     {#if osk}

@@ -242,6 +242,9 @@ impl Hub {
             .filter(|(_, v): &(String, serde_json::Value)| v.as_array().is_some_and(|a| !a.is_empty()))
             .collect();
         serde_json::json!({
+            // null em computador sem bateria; o hub mostra ao lado do relógio
+            "battery": battery(),
+            "pads": pad::power(),
             "folders": self.config.folders,
             // jogos por pasta, para a tela "Adicionar jogos" mostrar o que cada uma trouxe
             "folder_games": self.config.folders.iter().map(|f| self.games.iter().filter(|g| g.path.starts_with(f)).count()).collect::<Vec<_>>(),
@@ -793,8 +796,114 @@ fn json(v: serde_json::Value, code: u16) -> Resp {
         .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
 }
 
+/// Pastas dentro de `path` para o navegador de pastas do hub (funciona com controle, ao
+/// contrário do seletor do sistema). Sem `path`, começa na pasta pessoal. Também devolve
+/// atalhos (pasta pessoal, Downloads, discos externos) e quantos arquivos de jogo a pasta tem
+/// direto dentro dela, para a pessoa saber se chegou no lugar certo.
+fn browse(path: &str) -> serde_json::Value {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let dir = match path.strip_prefix("~") {
+        _ if path.is_empty() => home.clone(),
+        Some(r) => home.join(r.trim_start_matches(['/', '\\'])),
+        None => PathBuf::from(path),
+    };
+    // o caminho de cada pasta vem pronto daqui: a página não monta caminho (a barra muda no Windows)
+    let mut dirs_out: Vec<(String, PathBuf)> = Vec::new();
+    let mut games = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // ocultas do Unix e as pastas do sistema na raiz dos discos do Windows
+            if name.starts_with('.') || name.starts_with('$') || name == "System Volume Information" {
+                continue;
+            }
+            let p = e.path();
+            if p.is_dir() {
+                // pacotes do Mac (.app etc.) são pastas, mas para a pessoa são arquivos
+                if !(name.ends_with(".app") || name.ends_with(".photoslibrary") || name.ends_with(".bundle")) {
+                    dirs_out.push((name, p));
+                }
+            } else if arkan_library::looks_like_game(&p) {
+                games += 1;
+            }
+        }
+    }
+    dirs_out.sort_by_key(|(n, _)| n.to_lowercase());
+    let mut places = vec![("Pasta pessoal".to_string(), home.clone())];
+    // pelo `dirs`, que acha o nome certo em cada sistema (no Linux em português é "Área de Trabalho")
+    for (label, p) in [("Downloads", dirs::download_dir()), ("Documentos", dirs::document_dir()), ("Mesa", dirs::desktop_dir())] {
+        if let Some(p) = p.filter(|p| p.is_dir() && *p != home) {
+            places.push((label.to_string(), p));
+        }
+    }
+    // discos externos e pendrives (no Windows, cada letra de disco)
+    if cfg!(windows) {
+        for l in b'C'..=b'Z' {
+            let p = PathBuf::from(format!("{}:\\", l as char));
+            if p.is_dir() {
+                places.push((format!("Disco {}:", l as char), p));
+            }
+        }
+    } else {
+        let mounts = if cfg!(target_os = "macos") { vec![PathBuf::from("/Volumes")] } else { vec![PathBuf::from("/media").join(whoami()), PathBuf::from("/run/media").join(whoami())] };
+        for m in mounts {
+            if let Ok(rd) = std::fs::read_dir(&m) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    // no Mac, o disco do sistema também aparece em /Volumes (como link)
+                    if p.is_dir() && !p.is_symlink() {
+                        places.push((e.file_name().to_string_lossy().into_owned(), p));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "path": dir,
+        "parent": dir.parent(),
+        "dirs": dirs_out.iter().map(|(n, p)| serde_json::json!({"name": n, "path": p})).collect::<Vec<_>>(),
+        "games": games,
+        "places": places.iter().map(|(l, p)| serde_json::json!({"label": l, "path": p})).collect::<Vec<_>>(),
+    })
+}
+
+fn whoami() -> String {
+    std::env::var("USER").unwrap_or_default()
+}
+
+/// Bateria lida no máximo a cada 30 s (o estado é pedido a cada 3 s; o `pmset` é um processo).
+fn battery() -> Option<arkan_library::battery::Battery> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<(Instant, Option<arkan_library::battery::Battery>)>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *g {
+        Some((at, b)) if at.elapsed() < Duration::from_secs(30) => b,
+        _ => {
+            let b = arkan_library::battery::read();
+            *g = Some((Instant::now(), b));
+            b
+        }
+    }
+}
+
+/// Repouso pelo controle (menu rápido do hub).
+fn power(action: &str) -> Result<(), String> {
+    use std::process::Command;
+    let cmd: Option<Vec<&str>> = match action {
+        "sleep" if cfg!(target_os = "macos") => Some(vec!["pmset", "sleepnow"]),
+        // no Windows com hibernação ligada isto hiberna em vez de suspender; volta do mesmo jeito
+        "sleep" if cfg!(windows) => Some(vec!["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
+        "sleep" => Some(vec!["systemctl", "suspend"]),
+        _ => None,
+    };
+    let cmd = cmd.ok_or("ação desconhecida")?;
+    Command::new(cmd[0]).args(&cmd[1..]).spawn().map(|_| ()).map_err(|e| format!("não deu para pôr em repouso: {e}"))
+}
+
 /// Abre o seletor de pastas do sistema. `Ok(None)` quando a pessoa cancela.
-/// No Mac usa o `choose folder` do AppleScript; no Linux, zenity ou kdialog.
+/// No Mac usa o `choose folder` do AppleScript; no Linux, zenity ou kdialog; no Windows, o
+/// seletor do próprio Windows pelo PowerShell.
 fn pick_folder() -> Result<Option<String>, String> {
     use std::process::Command;
     let prompt = "Escolha a pasta onde estão seus jogos";
@@ -808,12 +917,30 @@ fn pick_folder() -> Result<Option<String>, String> {
         let mut k = Command::new("kdialog");
         k.args(["--getexistingdirectory", "~", "--title", prompt]);
         vec![z, k]
+    } else if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            &format!(
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; \
+                 $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='{prompt}'; \
+                 if($d.ShowDialog() -eq 'OK'){{ $d.SelectedPath }}"
+            ),
+        ]);
+        // sem a janela preta do console piscando
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        vec![c]
     } else {
         vec![]
     };
     for mut c in tries {
         let Ok(out) = c.output() else { continue }; // programa não instalado: tenta o próximo
-        let path = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        // "/" e "C:\" ficam como estão: são a raiz
+        let path = if path.len() > 3 { path.trim_end_matches(['/', '\\']).to_string() } else { path };
         return Ok((out.status.success() && !path.is_empty()).then_some(path));
     }
     Err("este sistema não tem seletor de pastas; digite o caminho".into())
@@ -921,6 +1048,17 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             let added = lock(hub).config.folders.clone();
             json(suggestions(&added), 200)
         }
+        (Method::Get, "/api/browse") => {
+            let p = covers::query_param(&url, "path").unwrap_or_default();
+            json(browse(&p), 200)
+        }
+        (Method::Post, "/api/power") => {
+            let b = body_json(&mut req);
+            match power(b["action"].as_str().unwrap_or("")) {
+                Ok(()) => json(serde_json::json!({"ok": true}), 200),
+                Err(e) => err(e),
+            }
+        }
         (Method::Post, "/api/pick") => match pick_folder() {
             Ok(path) => json(serde_json::json!({ "path": path }), 200),
             Err(e) => err(e),
@@ -1024,6 +1162,15 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             }
             if let Some(x) = b["widescreen"].as_bool() {
                 v.widescreen = x;
+            }
+            if let Some(x) = b["hub_fullscreen"].as_bool() {
+                v.hub_fullscreen = x;
+            }
+            if let Some(x) = b["screensaver_min"].as_u64() {
+                v.screensaver_min = x.min(60) as u32;
+            }
+            if let Some(x) = b["boot_intro"].as_bool() {
+                v.boot_intro = x;
             }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),
@@ -1194,14 +1341,32 @@ fn find_ui() -> PathBuf {
 /// O perfil do navegador fica na pasta de dados do Arkan (no /tmp compartilhado do Linux,
 /// outro usuário da máquina poderia criá-lo antes).
 fn open_ui(url: &str, data: &Path) {
-    let app_browsers: &[&str] = if cfg!(target_os = "macos") {
-        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    let app_browsers: Vec<String> = if cfg!(target_os = "macos") {
+        vec!["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(), "/Applications/Chromium.app/Contents/MacOS/Chromium".into()]
+    } else if cfg!(windows) {
+        // no Windows o Chrome não fica no PATH; o Edge vem com o sistema
+        let mut v = Vec::new();
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
+                v.push(base.join("Google/Chrome/Application/chrome.exe"));
+                v.push(base.join("Microsoft/Edge/Application/msedge.exe"));
+            }
+        }
+        // Chrome antes do Edge, como nos outros sistemas
+        v.sort_by_key(|p| !p.to_string_lossy().contains("Chrome"));
+        v.into_iter().filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()).collect()
     } else {
-        &["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"]
+        ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"].map(String::from).to_vec()
     };
     let profile = data.join("browser-window");
-    for b in app_browsers {
-        let ok = Command::new(b)
+    // "abrir em tela cheia" (Ajustes › Sistema): a janela de app já nasce cheia, como no app do Mac
+    let full = arkan_library::Video::load(data).hub_fullscreen;
+    for b in &app_browsers {
+        let mut c = Command::new(b);
+        if full {
+            c.arg("--start-fullscreen");
+        }
+        let ok = c
             .arg(format!("--app={url}"))
             .arg("--window-size=1280,760")
             // a música de fundo do hub começa sozinha, sem esperar um clique (é um app local)
