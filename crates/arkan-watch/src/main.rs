@@ -5,7 +5,11 @@
 //! - Liga e desliga em Ajustes › Sistema (`pad_launch` no `config.json`). O hub registra este
 //!   programa para abrir junto com o sistema (`arkan_library::autostart`) e o inicia na hora.
 //! - Só um por vez: segura uma porta local (`LOCK_PORT`); um segundo sai sozinho.
-//! - Com o Arkan aberto (o hub responde na porta), não faz nada: lá o ⌂ é do Arkan.
+//! - Com o Arkan aberto (o hub responde na porta), solta o controle por completo: lá o ⌂ é do
+//!   Arkan, e um terceiro programa conversando com um controle no modo Switch (que recebe
+//!   comandos de configuração de cada um) o fazia piscar e desconectar. Por isso quem lê o
+//!   controle é um processo filho (`--listen`), que é encerrado quando o Arkan abre e
+//!   recriado quando ele fecha.
 //! - Relê o `config.json` a cada poucos segundos e sai quando a opção é desligada.
 //!
 //! Uso: `arkan-watch --data <pasta de dados> [--port 7878]`
@@ -13,7 +17,8 @@
 use std::collections::VecDeque;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, Read, Write};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -107,6 +112,10 @@ fn spawn(cmd: &mut Command) {
 
 fn main() {
     let mut a = pico_args::Arguments::from_env();
+    if a.contains("--listen") {
+        listen();
+        return;
+    }
     let data: PathBuf = match a.value_from_str("--data") {
         Ok(d) => d,
         Err(_) => {
@@ -121,28 +130,87 @@ fn main() {
         return;
     }
     let (tx, rx) = mpsc::channel::<()>();
-    pads::spawn(tx);
+    let mut child: Option<Child> = None;
     let mut triple = Triple::default();
     let mut quiet_until = Instant::now();
-    let mut next_check = Instant::now() + Duration::from_secs(3);
+    let mut next_check = Instant::now();
+    let mut next_hub = Instant::now();
     loop {
-        match rx.recv_timeout(Duration::from_secs(1)) {
+        let now = Instant::now();
+        if now >= next_hub {
+            next_hub = now + Duration::from_secs(1);
+            match (hub_up(port), child.is_some()) {
+                // Arkan aberto: solta o controle
+                (true, true) => stop(&mut child),
+                (false, false) => child = start_listener(&tx),
+                _ => {}
+            }
+            // o filho caiu (controle sem acesso, por exemplo): tenta de novo na próxima volta
+            if child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
+                child = None;
+            }
+        }
+        if now >= next_check {
+            next_check = now + Duration::from_secs(3);
+            if !enabled(&data) {
+                stop(&mut child);
+                return;
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(()) => {
                 let now = Instant::now();
                 if triple.press(now) && now >= quiet_until && !hub_up(port) {
+                    stop(&mut child);
                     launch(&data, port);
                     // o Arkan leva alguns segundos para responder na porta
                     quiet_until = now + Duration::from_secs(15);
+                    next_hub = quiet_until;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if Instant::now() >= next_check {
-            next_check = Instant::now() + Duration::from_secs(3);
-            if !enabled(&data) {
+    }
+}
+
+/// Inicia o filho que lê o controle; cada linha que ele escreve é um aperto do ⌂.
+fn start_listener(tx: &mpsc::Sender<()>) -> Option<Child> {
+    let exe = std::env::current_exe().ok()?;
+    let mut c = Command::new(exe).arg("--listen").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let out = c.stdout.take()?;
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines() {
+            if line.is_err() || tx.send(()).is_err() {
                 return;
             }
+        }
+    });
+    Some(c)
+}
+
+fn stop(child: &mut Option<Child>) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// O filho: lê os controles e escreve uma linha por aperto do ⌂. Sai quando o pai some
+/// (a entrada fecha) ou para de ler.
+fn listen() {
+    std::thread::spawn(|| {
+        let mut buf = [0u8; 64];
+        while matches!(std::io::stdin().read(&mut buf), Ok(n) if n > 0) {}
+        std::process::exit(0);
+    });
+    let (tx, rx) = mpsc::channel::<()>();
+    pads::spawn(tx);
+    let mut out = std::io::stdout();
+    while rx.recv().is_ok() {
+        if writeln!(out, "home").and_then(|_| out.flush()).is_err() {
+            return;
         }
     }
 }

@@ -487,8 +487,10 @@ quê (`sniff.rs`, `examine`, `scan_report`).
   início): um programa pequeno, separado do hub, que abre junto com o sistema e ouve o
   controle; ⌂ três vezes em 1,5 s abre o Arkan. Separado porque o hub só existe com o Arkan
   aberto. Registro: LaunchAgent no macOS, `~/.config/autostart` no Linux, chave `Run` no
-  Windows (`arkan_library::autostart`). Com o hub respondendo na porta, não faz nada (o ⌂ é
-  do Arkan). Um só por vez (segura a porta local 47878) e sai sozinho quando a opção é
+  Windows (`arkan_library::autostart`). Com o hub respondendo na porta, solta o controle por
+  completo: um terceiro programa mandando comandos a um controle no modo Switch (além do hub
+  e do jogo) o fazia piscar e desconectar. Quem lê é um processo filho (`--listen`), encerrado
+  quando o Arkan abre e recriado quando fecha. Um só por vez (segura a porta local 47878) e sai sozinho quando a opção é
   desligada. No Windows lê pelo XInput (`XInputGetStateEx`, que traz o botão central): o
   gilrs de lá só recebe o controle com janela em foco. Por isso, no Windows, só controles do
   tipo Xbox; o botão central também pode estar com a Xbox Game Bar.
