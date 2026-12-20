@@ -11,6 +11,10 @@
 </p>
 
 <p align="center">
+  <b>Beta</b> · download pronto só para Mac com Apple Silicon · Linux e Windows compilando pelo código
+</p>
+
+<p align="center">
   <a href="https://github.com/Aleffelisberto/arkan/releases/latest"><b>⬇ Baixar para Mac</b></a>
   &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md">Quero ajudar</a>
@@ -19,6 +23,13 @@
 </p>
 
 ---
+
+> **O Arkan está em beta.** Estamos no começo: testando funções, corrigindo bugs e ajustando o
+> Arkan aos jogos, então algo pode mudar ou falhar de uma versão para outra. Por enquanto, o
+> download pronto é só o `.dmg` para Mac com Apple Silicon. No Linux e no Windows dá para
+> compilar e rodar pelos scripts ([veja como](#compilando-você-mesmo)); os downloads prontos
+> para eles chegam depois. Achou um bug?
+> [Conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
 
 ## O que é isso?
 
@@ -71,7 +82,8 @@ algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozi
 
 ### No Linux e no Windows
 
-Ainda não tem instalador pronto, mas dá para compilar (veja [Compilando você mesmo](#compilando-você-mesmo)).
+Durante o beta ainda não tem download pronto (ele chega depois), mas dá para compilar e rodar
+pelos scripts (veja [Compilando você mesmo](#compilando-você-mesmo)).
 O hub abre numa janela do Chrome, Chromium ou Edge. O Windows é o sistema menos testado: se
 algo der errado, [conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
 

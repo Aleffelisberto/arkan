@@ -561,3 +561,11 @@ Falha de segurança vai pelo relato privado do GitHub (`SECURITY.md`). O `main` 
 tudo entra por PR com a CI passando nos três sistemas. O app do Mac leva a `LICENSE` e o
 `TERCEIROS.md` (cores, MoltenVK, fontes), porque distribui binários GPL e Apache de outros
 projetos; a interface leva o `OFL.txt` das fontes.
+
+## Beta
+
+O Arkan está em beta: funções e ajustes por jogo ainda mudam rápido. Por enquanto, a única
+versão pronta para baixar é o `.dmg` para Mac com Apple Silicon; Linux e Windows compilam pelo
+código (README) e ganham download pronto depois do beta. As Releases levam "(beta)" no título e
+um aviso nas notas, mas não são marcadas como "pré-lançamento" no GitHub: assim o link
+`releases/latest` do README continua apontando para a versão mais nova.

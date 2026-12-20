@@ -53,6 +53,8 @@ jobs:
           DMG=$(ls target/Arkan-*.dmg)
           MINOS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' target/Arkan.app/Contents/Info.plist)
           cat > notes.md <<EOF
+          > **Beta.** O Arkan está no começo: funções novas chegam rápido e alguns jogos ainda pedem ajustes. Achou um bug ou um jogo rodando estranho? [Conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
+
           ## Instalar
 
           1. Baixe o \`$(basename "$DMG")\` abaixo, abra e arraste o **Arkan** para **Aplicativos**.
@@ -62,6 +64,8 @@ jobs:
           Precisa de um Mac com Apple Silicon (M1 ou mais novo) e macOS $MINOS ou mais recente. Os emuladores de PS2 e N64 já vêm dentro do app, com os ajustes do Arkan; os outros são baixados no primeiro jogo de cada console. Jogos e BIOS não vêm junto.
 
           Prefere compilar? Veja o README: \`scripts/macos-app.sh --install\`.
+
+          **Linux e Windows:** ainda sem download pronto (chega depois do beta). Dá para compilar e rodar pelos scripts, seguindo o README.
           EOF
-          gh release create "$GITHUB_REF_NAME" "$DMG" --title "Arkan ${GITHUB_REF_NAME}" --notes-file notes.md \
+          gh release create "$GITHUB_REF_NAME" "$DMG" --title "Arkan ${GITHUB_REF_NAME} (beta)" --notes-file notes.md \
             || gh release upload "$GITHUB_REF_NAME" "$DMG" --clobber

@@ -1756,7 +1756,7 @@
             <p class="snote">Escolha um botão do console e aperte a tecla ou o botão do controle que você quer usar. Esc, F1–F12 e o botão central do controle ficam reservados para o menu do Arkan. No N64, A fica no B do SNES e B no Y; no PS2, ✕ embaixo e ○ à direita. Vale a partir do próximo jogo aberto.</p>
           {:else}
             <h2>Sobre</h2>
-            <button class="opt ro" data-f><div><b>Arkan</b>seus jogos antigos com cara de console · livre e de código aberto</div><span class="val">{st?.version}</span></button>
+            <button class="opt ro" data-f><div><b>Arkan</b>seus jogos antigos com cara de console · livre e de código aberto · em beta</div><span class="val">{st?.version} beta</span></button>
             <button class="opt ro" data-f><div><b>SNES</b>emulador bsnes (libretro)</div><span class="val" class:okv={st?.core_ready}>{st?.core_ready ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
             <button class="opt ro" data-f><div><b>PS1</b>emulador SwanStation (libretro)</div><span class="val" class:okv={st?.cores?.PS1}>{st?.cores?.PS1 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
             <button class="opt ro" data-f><div><b>PS2</b>emulador ParaLLEl PS2, do PCSX2 (libretro, pela GPU com Vulkan)</div><span class="val" class:okv={st?.cores?.PS2}>{st?.cores?.PS2 ? 'instalado' : 'baixa no primeiro jogo'}</span></button>
