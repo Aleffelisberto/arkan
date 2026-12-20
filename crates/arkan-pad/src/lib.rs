@@ -265,6 +265,10 @@ struct Decoder {
     /// o Pro Controller (medido no God of War: para cima sai positivo, como no original)
     xbox_labels: bool,
     power: Option<Power>,
+    /// O byte de carga não vale: o GameSir no modo Switch ligado por USB (receptor 2.4G
+    /// "Zikway" ou cabo) manda sempre 0x91, "cheio e carregando", com qualquer carga.
+    /// Melhor não mostrar nada do que mostrar 100% até o controle desligar sem bateria.
+    no_power: bool,
 }
 
 /// Carga no byte 2 do relatório 0x30: nível de 0 a 8 nos 4 bits de cima (o último deles diz
@@ -281,7 +285,7 @@ impl Decoder {
             return;
         }
         let p = power(r[2]);
-        if self.power != Some(p) {
+        if !self.no_power && self.power != Some(p) {
             self.power = Some(p);
             out.push(Event::Power(p));
         }
@@ -373,17 +377,19 @@ mod switch {
         }
     }
 
-    /// O controle, seu nome e se os botões vêm pelo nome do Xbox. O GameSir no modo Switch
+    /// O controle, seu nome, se os botões vêm pelo nome do Xbox e se a carga não vale. O GameSir no modo Switch
     /// se apresenta como Pro Controller, mas mantém a interface própria (página 0xFF7A), que
     /// o Pro Controller da Nintendo não tem.
-    fn open(api: &mut hidapi::HidApi) -> Option<(Pad, String, bool)> {
+    fn open(api: &mut hidapi::HidApi) -> Option<(Pad, String, bool, bool)> {
         let _ = api.refresh_devices();
         let is_pro = |d: &hidapi::DeviceInfo| d.vendor_id() == NINTENDO && d.product_id() == PRO_CONTROLLER;
         let info = api.device_list().find(|d| is_pro(d) && d.usage_page() == 0x01)?;
         let gamesir = api.device_list().any(|d| is_pro(d) && d.usage_page() == 0xFF7A);
         let name = if gamesir { "GameSir (modo Switch)".to_string() } else { info.product_string().unwrap_or("Pro Controller").to_string() };
+        // GameSir pelo USB: a carga que ele manda é fixa (ver `Decoder::no_power`)
+        let no_power = gamesir && matches!(info.bus_type(), hidapi::BusType::Usb);
         let dev = info.open_device(api).ok()?;
-        Some((Pad { dev, seq: 0 }, name, gamesir))
+        Some((Pad { dev, seq: 0 }, name, gamesir, no_power))
     }
 
     fn calibrate(pad: &mut Pad) -> [Cal; 2] {
@@ -404,13 +410,13 @@ mod switch {
         api.set_open_exclusive(false);
         let mut out = Vec::new();
         loop {
-            let Some((mut pad, name, xbox_labels)) = open(&mut api) else {
+            let Some((mut pad, name, xbox_labels, no_power)) = open(&mut api) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
             // modo de relatório completo (0x30), o único que este leitor entende
             pad.subcommand(0x03, &[0x30]);
-            let mut dec = Decoder { cal: calibrate(&mut pad), xbox_labels, ..Decoder::default() };
+            let mut dec = Decoder { cal: calibrate(&mut pad), xbox_labels, no_power, ..Decoder::default() };
             f(Event::Connected(name));
             let mut r = [0u8; 64];
             let mut quiet = Instant::now();
@@ -447,6 +453,15 @@ mod tests {
 
     /// Relatório real do GameSir Nova Lite no modo Switch, com nada apertado.
     const IDLE: [u8; 13] = [0x30, 0x5a, 0x91, 0x00, 0x80, 0x00, 0x00, 0x08, 0x80, 0x00, 0x08, 0x80, 0x0c];
+
+    #[test]
+    fn gamesir_over_usb_has_no_power() {
+        // o mesmo 0x91 fixo: com no_power, nada de "100% na tomada"
+        let mut d = Decoder { no_power: true, ..Decoder::default() };
+        let mut out = Vec::new();
+        d.feed(&IDLE, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+    }
 
     #[test]
     fn idle_report_is_quiet() {
