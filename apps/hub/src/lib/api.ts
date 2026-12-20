@@ -197,7 +197,7 @@ export let hubPad: HubPad = { name: null, pressed: [], stick: [0, 0] }
 
 /** Acompanha o controle lido pelo hub. Cada pedido espera a próxima mudança (`since`), então o
  *  aperto chega à página assim que acontece. Sem foco, espera um pouco entre os pedidos. */
-export function watchHubPad() {
+export function watchHubPad(onChange?: () => void) {
   let seq = 0
   const tick = async () => {
     let wait = 0
@@ -207,6 +207,8 @@ export function watchHubPad() {
       if (r.ok) {
         hubPad = await r.json()
         seq = (hubPad as HubPad & { seq?: number }).seq ?? 0
+        // trata o aperto já, sem esperar a próxima pintura da tela
+        onChange?.()
       }
       if (!document.hasFocus()) wait = 400
     } catch {

@@ -27,7 +27,7 @@ O jogo roda numa janela nativa, fora da webview, para ter latência baixa e aces
 | Crate | O que faz |
 |---|---|
 | `crates/arkan-libretro` | Carrega um core libretro, roda frames, converte vídeo para RGBA8, coleta áudio, save state e SRAM; contexto Vulkan para cores que renderizam pela GPU |
-| `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc` e `.zip` |
+| `crates/arkan-run` | Runtime: janela, renderização com scanlines opcionais, áudio com controle de taxa dinâmico, teclado e controle. Abre `.sfc`, `.smc`, `.zip` e `.7z` |
 | `crates/arkan-library` | Biblioteca: varre pastas, identifica jogos pelo CRC32 (padrão No-Intro), monta títulos e nomes de capa |
 | `crates/arkan-hub` | Servidor local que serve a interface e abre o `arkan-run` |
 | `crates/arkan-app` | App de janela própria (tao + WebView do sistema): mostra o hub sem navegador e faz o jogo abrir em cima da mesma janela |

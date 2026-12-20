@@ -311,3 +311,16 @@ Registro das decisões tomadas antes do código, para consulta.
   esperar a próxima consulta. O atraso de segundos no som do menu vinha da música de fundo: com
   a janela de lado os timers ficam presos, e ao voltar ela agendava todos os compassos perdidos
   de uma vez no mesmo contexto de áudio. Agora ela recomeça do agora.
+- **Jogos em `.7z`** (`sevenz-rust2`, Rust puro): mesmo tratamento do `.zip`. O 7z costuma ser
+  sólido, então identificar um disco descompacta só o começo da entrada (o SYSTEM.CNF) com uma
+  thread: com várias, o LZMA2 descompacta muito à frente e o começo levava 15 s num disco de
+  PS2 (2 ms com uma). O jogo inteiro é extraído ao abrir, uma vez, para
+  `cache/7z-<chave>/` (2,4 GB em ~17 s), com todas as entradas juntas, como o zip faz com
+  .cue/.bin.
+- **Sons do menu com contexto de áudio próprio**, separado da música (o reverb e as notas da
+  música pesam no processamento), e o aperto do controle é tratado assim que o hub o entrega,
+  sem esperar a próxima pintura da tela (que atrasa com a tela pesada, em tela cheia).
+- **Capa de jogo sem região no nome** ("Jogo.7z"): o libretro-thumbnails só tem "Jogo (USA)
+  (En,Fr,Es)". Sem o nome exato, o hub baixa a lista da pasta pela API do GitHub (duas
+  chamadas, guardada uma semana em `covers/<repo>/<kind>/index.json`) e usa o nome que começa
+  com "<jogo> (", preferindo EUA, mundo, Europa e Japão.
