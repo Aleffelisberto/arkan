@@ -15,6 +15,8 @@ mod imp {
 
     pub struct Audio {
         queue: Queue,
+        /// multiplicador do volume do jogo (ver `set_volume`)
+        gain: f32,
         max_frames: usize,
         _stream: Option<cpal::Stream>,
     }
@@ -24,20 +26,27 @@ mod imp {
             let queue: Queue = Arc::new(Mutex::new(VecDeque::with_capacity(16384)));
             let max_frames = (in_rate * 0.25) as usize;
             match open(in_rate, queue.clone()) {
-                Ok(stream) => Self { queue, max_frames, _stream: Some(stream) },
+                Ok(stream) => Self { queue, gain: 1.0, max_frames, _stream: Some(stream) },
                 Err(e) => {
                     eprintln!("áudio desativado: {e:#}");
-                    Self { queue, max_frames, _stream: None }
+                    Self { queue, gain: 1.0, max_frames, _stream: None }
                 }
             }
+        }
+
+        /// Volume do jogo, 0 a 100. Em curva (o quadrado): o ouvido percebe volume assim, e os
+        /// passos de baixo ficam úteis para jogar baixinho.
+        pub fn set_volume(&mut self, v: u8) {
+            self.gain = super::gain(v);
         }
 
         pub fn push(&self, samples: &[i16]) {
             if self._stream.is_none() {
                 return;
             }
+            let g = self.gain / 32768.0;
             let mut q = self.queue.lock().unwrap();
-            q.extend(samples.chunks_exact(2).map(|s| [s[0] as f32 / 32768.0, s[1] as f32 / 32768.0]));
+            q.extend(samples.chunks_exact(2).map(|s| [s[0] as f32 * g, s[1] as f32 * g]));
             // Se o dispositivo travou, descarta o excesso em vez de acumular atraso.
             if q.len() > self.max_frames {
                 let excess = q.len() - self.max_frames;
@@ -142,7 +151,27 @@ mod imp {
             Audio
         }
 
+        pub fn set_volume(&mut self, _v: u8) {}
+
         pub fn push(&self, _samples: &[i16]) {}
+    }
+}
+
+/// Volume (0 a 100) para multiplicador do som.
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+fn gain(v: u8) -> f32 {
+    let x = v.min(100) as f32 / 100.0;
+    x * x
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn volume_curve() {
+        assert_eq!(super::gain(0), 0.0);
+        assert_eq!(super::gain(100), 1.0);
+        assert!((super::gain(50) - 0.25).abs() < 1e-6);
+        assert_eq!(super::gain(250), 1.0);
     }
 }
 

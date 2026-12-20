@@ -425,3 +425,28 @@ sistema).
   com a reserva dos botões do sistema. Controle que não diz a carga não aparece.
 - **CI nos três sistemas:** o Windows entrou na matriz (testes, interface e build), porque quase
   ninguém aqui testa nele na mão.
+- **Volume só do jogo** (`Video.game_volume`, 0 a 100): para jogar baixinho com música tocando
+  em outro programa, sem mexer no volume do computador. Muda no menu do jogo (◀ ▶ ou A, de 10
+  em 10, vale na hora) e em Ajustes › Som (− e +, cada um focável). O som é multiplicado pelo
+  quadrado do volume, que é como o ouvido percebe: os passos de baixo ficam úteis.
+
+## Descobrir
+
+Para quem está no hub e não quer jogar o de sempre. Uma tela própria (ícone de bússola no
+topo), sem precisar de nada além do que o Arkan já tem.
+
+- **Curiosidade do dia** (`lib/trivia.ts`): fatos da história dos consoles do Arkan,
+  embutidos (funciona sem internet). No dia de um aniversário de lançamento, ele vem primeiro
+  ("Hoje, há 28 anos..."); nos outros, um fato que troca à meia-noite, dois dias em três dos
+  consoles que a pessoa tem. Só datas conferidas, sempre com o país (Japão, Estados Unidos),
+  porque mudam de uma região para outra. Também aparece na proteção de tela.
+- **Jogos livres** (`catalog/jogos-livres.toml`, `crates/arkan-hub/src/free.rs`): homebrew que os
+  próprios autores distribuem de graça, com um botão que baixa e põe na biblioteca (na pasta
+  `jogos-livres` dos dados, que entra nas pastas sozinha). Regras para entrar na lista: licença
+  ou aviso do autor que permite baixar, nada de personagem ou marca de terceiros (nada de fã
+  game de Mario, Sonic, Pokémon), e link direto do autor (release do GitHub ou o site dele; o
+  Arkan nunca hospeda as ROMs). O SHA-256 de cada arquivo fica no catálogo: se o autor trocar o
+  arquivo, o Arkan recusa até alguém conferir de novo. O hub lê o catálogo do GitHub (a lista
+  cresce sem versão nova) e, sem internet, a cópia embutida. Jogos em zip são extraídos e
+  ganham o nome do jogo, já que homebrew não está nas listas de jogos conhecidos. A capa é a
+  gerada (`placeholder.ts`). Cartões que já estão na biblioteca viram "jogar".

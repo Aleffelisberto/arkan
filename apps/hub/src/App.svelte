@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { api, tilde, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video, type PadPower } from './lib/api'
+  import { api, tilde, ago, playtime, hubPad, watchHubPad, type Console, type Filter2d, type PostFx, type Achievements, type CheevoGame, type Game, type State, type Suggestion, type Video, type PadPower, type FreeList, type FreeGame } from './lib/api'
+  import { placeholder } from './lib/placeholder'
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
@@ -8,11 +9,12 @@
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
   import { watchMarquee } from './lib/marquee'
   import Boot from './lib/Boot.svelte'
+  import { trivia } from './lib/trivia'
   import FolderBrowser from './lib/FolderBrowser.svelte'
   import { glow } from './lib/smoothbg'
   import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
-  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game'
+  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game' | 'disc'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   // tela de console vazio: nome por extenso, ano e uma frase do que ele tem de bom
@@ -31,6 +33,42 @@
   let st = $state.raw<State | null>(null)
   // atalhos de teclado que mudam no Mac (o sistema fica com o F11)
   const isMac = /Mac/.test(navigator.userAgent)
+  // curiosidade do dia (lib/trivia.ts): puxa para os consoles que a pessoa tem; muda à meia-noite
+  const today = $derived.by(() => {
+    void clock
+    return trivia([...new Set((st?.games ?? []).map((g) => g.console))])
+  })
+  // jogos livres (Descobrir): carrega ao entrar na tela e acompanha os downloads
+  let free = $state.raw<FreeList | null>(null)
+  async function loadFree() {
+    try {
+      free = await api.free()
+    } catch {
+      free = { online: false, games: [] }
+    }
+  }
+  $effect(() => {
+    if (top !== 'disc') return
+    void loadFree()
+    const t = setInterval(() => {
+      if (free?.games.some((g) => g.progress != null)) void loadFree()
+    }, 800)
+    return () => clearInterval(t)
+  })
+  async function pickFree(g: FreeGame) {
+    const lib = g.game_id ? games.find((x) => x.id === g.game_id) : null
+    if (lib) return launch(lib)
+    if (g.progress != null) return
+    snd('ok')
+    try {
+      await api.getFree(g.id)
+      await loadFree()
+    } catch (e) {
+      say((e as Error).message, true)
+    }
+  }
+  const mb = (b: number) => (b < 1048576 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1048576).toFixed(1).replace('.', ',')} MB`)
+  const TRIVIA_COLOR: Record<string, string> = { SNES: '#b9a9e6', N64: '#f0c828', GBA: '#a896ff', PS1: '#c8c8d2', PS2: '#6ea0ff' }
   // carga dos controles que o macOS conhece: o app do Mac lê no GameController e entrega aqui
   // (o hub não consegue). Quando vem, vale mais que a do hub, que no Mac só vê o modo Switch
   let sysPads = $state.raw<PadPower[]>([])
@@ -134,6 +172,11 @@
 
   // tela "ajustes"
   const SAVER_STEPS = [5, 10, 30, 0]
+  function stepVolume(d: number) {
+    const v = Math.max(0, Math.min(100, Math.round(((st?.video.game_volume ?? 100) + d) / 10) * 10))
+    snd('move')
+    void setVideo({ game_volume: v })
+  }
   const CATS = ['Biblioteca', 'Sistema', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
   type Cat = (typeof CATS)[number]
   let cat = $state<Cat>('Biblioteca')
@@ -1020,6 +1063,7 @@
         <div class="sys">
           <button class="ib" data-f aria-label="Biblioteca" onclick={() => push('lib')}><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></svg><span class="tip">Biblioteca</span></button>
           <button class="ib" data-f aria-label="Conquistas" onclick={() => openAch()}><svg viewBox="0 0 24 24"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z" /><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3" /></svg><span class="tip">Conquistas</span></button>
+          <button class="ib" data-f aria-label="Descobrir" onclick={() => push('disc')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="m15.5 8.5-2 5-5 2 2-5z" /></svg><span class="tip">Descobrir</span></button>
           <button class="ib" data-f aria-label="Adicionar jogos" onclick={() => push('add')}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg><span class="tip">Adicionar jogos</span></button>
           <button class="ib" data-f aria-label="Procurar de novo" onclick={rescan}><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg><span class="tip">Procurar de novo</span></button>
           <button class="ib" data-f aria-label="Ajustes" onclick={() => push('set')}><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg><span class="tip">Ajustes</span></button>
@@ -1181,6 +1225,54 @@
             <div class="btns"><button class="btn p" data-f onclick={() => push('add')}>Adicionar jogos</button></div>
           </div>
         {/each}
+        {/if}
+      </div>
+      {@render hintbar()}
+    </section>
+
+    <!-- ======================================================= DESCOBRIR -->
+    <!-- para quem está no hub sem vontade de jogar o de sempre: curiosidade do dia e jogos livres -->
+    <section class="scr" class:on={top === 'disc'} id="s-disc">
+      <div class="shade" use:glow={{ x: 0.5, rgb: [20, 30, 40] }}></div>
+      <div class="lhead">
+        <h1>Descobrir</h1>
+      </div>
+      <div class="disc">
+        <button class="trivia" data-f style="--c:{TRIVIA_COLOR[today.con]}" onclick={() => snd('move')}>
+          <small>{today.kicker} · {THEME[today.con].name}</small>
+          <p>{today.text}</p>
+        </button>
+        <div class="freeh">
+          <h2>Jogos livres</h2>
+          <p>Feitos por fãs e distribuídos de graça pelos próprios autores. O download vem do site de cada um e o jogo entra na sua biblioteca.</p>
+        </div>
+        {#if !free}
+          <p class="freemsg">Procurando…</p>
+        {:else if !free.online && !free.games.length}
+          <p class="freemsg">Sem internet agora. Os jogos livres aparecem quando o computador estiver conectado.</p>
+        {:else if !free.games.length}
+          <p class="freemsg">A lista está sendo montada. Volte daqui a pouco.</p>
+        {:else}
+          <div class="freeg">
+            {#each free.games as g (g.id)}
+              <button class="fg" data-f onclick={() => pickFree(g)}>
+                <span class="fgc">{@html placeholder({ id: 'livre-' + g.id, title: g.title, console: g.console } as unknown as Game, true, 300, 300)}</span>
+                <span class="fgi">
+                  <small>{g.console} · {g.author} · {g.year}</small>
+                  <b>{g.title}</b>
+                  <span class="fgd">{g.desc}</span>
+                  <span class="fga" class:err={g.error} class:ok={g.game_id}>
+                    {#if g.game_id}Na biblioteca · jogar
+                    {:else if g.progress != null}<i style="width:{Math.round(g.progress * 100)}%"></i>Baixando {Math.round(g.progress * 100)}%
+                    {:else if g.error}Não deu: {g.error} · tentar de novo
+                    {:else if g.installed}Colocando na biblioteca…
+                    {:else}Baixar · {mb(g.size)}{/if}
+                  </span>
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if !free.online}<p class="freemsg">Sem internet agora: dá para ver a lista, mas o download espera a conexão.</p>{/if}
         {/if}
       </div>
       {@render hintbar()}
@@ -1517,6 +1609,15 @@
             <button class="opt" data-f onclick={toggleSound}>
               <div><b>Efeitos sonoros</b>sons ao navegar, abrir e voltar</div><span class="tg" class:on={sound}></span>
             </button>
+            <!-- volume só dos jogos: dá para jogar baixinho com música tocando em outro programa -->
+            <div class="opt vol">
+              <div><b>Volume dos jogos</b>só o som do jogo; o do computador fica como está · também no menu do jogo</div>
+              <span class="volc">
+                <button class="vb" data-f aria-label="Diminuir o volume" class:dim={(st?.video.game_volume ?? 100) <= 0} onclick={() => stepVolume(-10)}>−</button>
+                <span class="val">{st?.video.game_volume === 0 ? 'mudo' : `${st?.video.game_volume ?? 100}%`}</span>
+                <button class="vb" data-f aria-label="Aumentar o volume" class:dim={(st?.video.game_volume ?? 100) >= 100} onclick={() => stepVolume(10)}>+</button>
+              </span>
+            </div>
           {:else if cat === 'RetroAchievements'}
             <h2>RetroAchievements</h2>
             {#if st?.ra}
@@ -1621,6 +1722,8 @@
             <h2>{saver.title}</h2>
             <p>{saver.seconds ? `${fmtPlay(saver.seconds)} jogados · ` : ''}aperte qualquer botão</p>
           </div>
+          <!-- a curiosidade do dia também passa na proteção de tela -->
+          <div class="svq"><small>{today.kicker}</small>{today.text}</div>
           <div class="svc">{clock}</div>
         </div>
       {/key}

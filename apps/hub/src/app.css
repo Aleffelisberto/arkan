@@ -352,3 +352,35 @@ svg{display:block}
 .bat.pad em .n{font:600 10.5px 'Geist Mono';color:var(--fg);opacity:.7;margin-right:5px}
 .pads .bat{font-size:11.5px;gap:5px}
 .pads .bat.pad svg.pg{width:18px;height:12px}
+/* volume dos jogos: − valor + (os dois botões focáveis, ◀ ▶ andam entre eles) */
+.opt.vol{cursor:default}
+.volc{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.volc .val{min-width:44px;text-align:center}
+.vb{width:34px;height:34px;border-radius:50%;font:500 18px Figtree;color:var(--fg);background:rgba(255,255,255,.08);display:grid;place-items:center;transition:transform .15s,background .15s}
+.vb:focus,.vb:hover{background:#fff;color:#000;transform:scale(1.08);outline:none}
+.vb.dim{opacity:.35}
+/* descobrir: curiosidade do dia (com a cor do console) e jogos livres */
+.disc{position:absolute;left:96px;right:96px;top:160px;bottom:90px;display:flex;flex-direction:column;gap:28px;overflow-y:auto;scrollbar-width:none;padding:6px}
+.trivia{text-align:left;max-width:860px;padding:26px 30px;border-radius:20px;background:linear-gradient(120deg,color-mix(in srgb,var(--c) 16%,transparent),rgba(255,255,255,.03));box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);transition:transform .2s var(--ease),box-shadow .2s}
+.trivia:focus{outline:none;transform:scale(1.01);box-shadow:inset 0 0 0 2px #fff}
+.trivia small{display:block;font:500 12px 'Geist Mono';letter-spacing:.06em;color:var(--c);text-transform:uppercase;margin-bottom:10px}
+.trivia p{font:400 21px/1.45 Figtree;letter-spacing:-.01em}
+.svq{position:absolute;right:96px;bottom:84px;z-index:2;max-width:380px;text-align:right;font:400 14px/1.45 Figtree;color:rgba(255,255,255,.75);animation:bgin 1.6s ease .8s both}
+.svq small{display:block;font:500 11px 'Geist Mono';letter-spacing:.08em;color:var(--dim);text-transform:uppercase;margin-bottom:6px}
+.freeh h2{font:500 20px Figtree;letter-spacing:-.01em}
+.freeh p,.freemsg{color:var(--dim);font-size:13.5px;margin-top:6px;max-width:720px}
+.freeg{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:14px}
+.fg{display:flex;gap:16px;text-align:left;padding:12px;border-radius:16px;background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);transition:transform .2s var(--ease),box-shadow .2s,background .2s}
+.fg:focus,.fg:hover{outline:none;background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 2px #fff;transform:scale(1.015)}
+.fgc{flex-shrink:0;width:112px;height:112px;border-radius:10px;overflow:hidden}
+.fgc svg{width:100%;height:100%;display:block}
+.fgi{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.fgi small{font:500 11px 'Geist Mono';color:var(--dim);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fgi b{font:500 17px Figtree}
+.fgd{color:var(--dim);font-size:13px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fga{position:relative;isolation:isolate;margin-top:auto;align-self:flex-start;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.08);font:500 12.5px Figtree;overflow:hidden}
+.fga i{position:absolute;left:0;top:0;bottom:0;background:rgba(110,160,255,.35);z-index:-1}
+.fga.ok{background:rgba(126,224,138,.16);color:#7ee08a}
+.fga.err{background:rgba(255,138,138,.14);color:#ff8a8a}
+.fg:focus .fga:not(.ok):not(.err){background:#fff;color:#000}
+

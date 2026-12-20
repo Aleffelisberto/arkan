@@ -10,6 +10,7 @@
 //! servida por ele conhece (vai embutido no index.html).
 
 mod covers;
+mod free;
 mod pad;
 mod sync;
 
@@ -1059,6 +1060,55 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
                 Err(e) => err(e),
             }
         }
+        (Method::Get, "/api/free") => {
+            let (data, lib): (PathBuf, Vec<(PathBuf, String)>) = {
+                let h = lock(hub);
+                (h.data.clone(), h.games.iter().map(|g| (g.path.clone(), g.id.clone())).collect())
+            };
+            let (list, online) = free::catalog();
+            let games: Vec<_> = list
+                .iter()
+                .map(|e| {
+                    let job = free::job(&e.id);
+                    let dest = free::dest(&data, e);
+                    // já na biblioteca: a página abre o jogo direto daqui
+                    let game_id = lib.iter().find(|(p, _)| *p == dest).map(|(_, id)| id.clone());
+                    serde_json::json!({
+                        "id": e.id, "title": e.title, "console": e.console.to_uppercase(), "author": e.author,
+                        "year": e.year, "license": e.license, "page": e.page, "size": e.size, "desc": e.desc,
+                        "installed": dest.is_file(),
+                        "game_id": game_id,
+                        "progress": job.as_ref().filter(|j| !j.done && j.error.is_none()).map(|j| if j.total > 0 { (j.got as f64 / j.total as f64).min(1.0) } else { 0.0 }),
+                        "error": job.and_then(|j| j.error),
+                    })
+                })
+                .collect();
+            json(serde_json::json!({ "online": online, "games": games }), 200)
+        }
+        (Method::Post, "/api/free") => {
+            let b = body_json(&mut req);
+            let id = b["id"].as_str().unwrap_or("");
+            match free::catalog().0.into_iter().find(|e| e.id == id) {
+                None => err("jogo não encontrado"),
+                Some(e) => {
+                    let data = lock(hub).data.clone();
+                    let h2 = hub.clone();
+                    free::start(data.clone(), e, move || {
+                        // a pasta dos jogos livres entra na biblioteca na primeira vez
+                        {
+                            let mut h = lock(&h2);
+                            let d = free::dir(&data);
+                            if !h.config.folders.contains(&d) {
+                                h.config.folders.push(d);
+                                h.save();
+                            }
+                        }
+                        rescan(&h2);
+                    });
+                    json(serde_json::json!({"ok": true}), 200)
+                }
+            }
+        }
         (Method::Post, "/api/pick") => match pick_folder() {
             Ok(path) => json(serde_json::json!({ "path": path }), 200),
             Err(e) => err(e),
@@ -1171,6 +1221,9 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
             }
             if let Some(x) = b["boot_intro"].as_bool() {
                 v.boot_intro = x;
+            }
+            if let Some(x) = b["game_volume"].as_u64() {
+                v.game_volume = x.min(100) as u8;
             }
             match v.save(&h.data) {
                 Ok(()) => json(h.state_json(), 200),

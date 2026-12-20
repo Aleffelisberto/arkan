@@ -8,6 +8,9 @@ use winit::keyboard::KeyCode;
 pub enum Nav {
     Up,
     Down,
+    /// ◀ ▶ no menu: mudam o valor do item (volume)
+    Left,
+    Right,
     Ok,
     Back,
     /// Botão central (Guide/PS/Home) ou Start + Select.
@@ -51,6 +54,8 @@ pub struct Input {
     /// Analógico esquerdo usado como cima/baixo no menu (com histerese, à parte do joypad:
     /// no N64 e no PS2 o analógico não aperta o direcional).
     stick_nav: i8,
+    /// O mesmo, na horizontal.
+    stick_nav_x: i8,
     keys: u16,
     pad: u16,
     nav: Vec<Nav>,
@@ -210,6 +215,7 @@ impl Input {
             #[cfg(feature = "gamepad")]
             padmap,
             stick_nav: 0,
+            stick_nav_x: 0,
             keys: 0,
             pad: 0,
             nav: Vec::new(),
@@ -463,6 +469,23 @@ impl Input {
             Axis::RightStickY => self.axes[3] = v,
             Axis::LeftStickX => {
                 self.axes[0] = v;
+                let dir = if v > 0.5 {
+                    1
+                } else if v < -0.5 {
+                    -1
+                } else if v.abs() < 0.3 {
+                    0
+                } else {
+                    self.stick_nav_x
+                };
+                if dir != self.stick_nav_x {
+                    match dir {
+                        1 => self.nav.push(Nav::Right),
+                        -1 => self.nav.push(Nav::Left),
+                        _ => {}
+                    }
+                    self.stick_nav_x = dir;
+                }
                 if self.mode == Mode::Digital {
                     set(&mut self.pad, J::LEFT, v < -0.5);
                     set(&mut self.pad, J::RIGHT, v > 0.5);
@@ -520,6 +543,8 @@ impl Input {
             match b {
                 Button::DPadUp => self.nav.push(Nav::Up),
                 Button::DPadDown => self.nav.push(Nav::Down),
+                Button::DPadLeft => self.nav.push(Nav::Left),
+                Button::DPadRight => self.nav.push(Nav::Right),
                 Button::South => self.nav.push(Nav::Ok),
                 Button::East => self.nav.push(Nav::Back),
                 Button::Mode => {
