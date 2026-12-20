@@ -8,7 +8,7 @@
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
   import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
-  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup'
+  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup' | 'game'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
@@ -419,7 +419,19 @@
   // widescreen do jogo: o geral (ajustes de vídeo) até o jogo ter o seu
   const wideOn = (g: Game) => g.settings.widescreen ?? st?.video.widescreen ?? false
   // resolução fixa pelo ajuste automático (ligado) deste jogo
-  let compatFocus = $state(false)
+  // a linha "Ajustes do jogo" aparece quando o jogo tem algo para ajustar
+  const gameHasSettings = (g: Game) => resSteps(g.console).length > 0 || g.console === 'PS2' || g.compat != null
+  // algo diferente do geral neste jogo
+  const gameCustom = (g: Game) => g.settings.resolution != null || g.settings.widescreen != null || g.compat?.on === false
+  // resumo curto na linha: resolução em uso e o que mais estiver ligado
+  function gameSummary(g: Game) {
+    const parts: string[] = []
+    const r = fixedRes(g) ?? g.settings.resolution ?? (resSteps(g.console).length ? resGeneral(g.console) : null)
+    if (r != null) parts.push(r === 1 ? 'nativa' : `${r}×`)
+    if (g.console === 'PS2' && wideOn(g)) parts.push('16:9')
+    if (g.compat?.on) parts.push('ajuste auto')
+    return parts.join(' · ') || 'ver'
+  }
   const fixedRes = (g: Game) => (g.compat?.on ? g.compat.resolution : null)
   async function toggleCompat(g: Game) {
     snd('ok')
@@ -885,29 +897,14 @@
                   <span class:ok={selGame.cheevos.unlocked > 0}>{selGame.cheevos.unlocked} de {selGame.cheevos.total}</span>
                 </button>
               {/if}
-              {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
-                <!-- travada pelo ajuste automático: mostra a real e não muda -->
-                <div class="chk"><span>Resolução</span><span>{resLabel(fixedRes(selGame)!)} · fixa neste jogo</span></div>
-              {:else if resSteps(selGame.console).length}
-                <button class="chk set" data-f onclick={() => cycleRes(selGame!)}>
-                  <span>Resolução</span>
-                  <span class:ok={selGame.settings.resolution != null}>{selGame.settings.resolution != null ? `${resLabel(selGame.settings.resolution)} neste jogo` : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
+              {#if gameHasSettings(selGame)}
+                <!-- resolução, widescreen e ajuste automático ficam numa tela própria -->
+                <button class="chk set" data-f onclick={() => push('game')}>
+                  <span>Ajustes do jogo</span>
+                  <span class:ok={gameCustom(selGame)}>{gameSummary(selGame)} ›</span>
                 </button>
               {/if}
-              {#if selGame.console === 'PS2'}
-                <button class="chk set" data-f onclick={() => toggleWide(selGame!)}>
-                  <span>Widescreen 16:9</span>
-                  <span class:ok={wideOn(selGame)}>{wideOn(selGame) ? 'ligado' : 'desligado'}</span>
-                </button>
-              {/if}
-              {#if selGame.compat}
-                <!-- o motivo aparece no rodapé enquanto a linha está selecionada (no cartão não cabe) -->
-                <button class="chk set" data-f onclick={() => toggleCompat(selGame!)} onfocus={() => (compatFocus = true)} onblur={() => (compatFocus = false)}>
-                  <span>Ajuste automático</span>
-                  <span class:ok={selGame.compat.on}>{selGame.compat.on ? selGame.compat.fix : 'desligado'}</span>
-                </button>
-              {/if}
-              {#if !resSteps(selGame.console).length}
+              {#if !gameHasSettings(selGame)}
                 <div class="sub" style="margin-top:auto">salve e carregue pelo menu do jogo (Esc)</div>
               {/if}
             </div>
@@ -922,13 +919,6 @@
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
       {/if}
 
-      {#if compatFocus && selGame?.compat}
-        <div class="compat-note">
-          <b>Ajuste automático{selGame.compat.on ? '' : ' (desligado)'}:</b> {selGame.compat.reason}
-          {#if selGame.compat.issue}<span class="bug">Bug: {selGame.compat.issue.replace(/^https?:\/\//, '')}</span>{/if}
-          <span class="bug">Enter {selGame.compat.on ? 'desliga' : 'liga'} neste jogo.</span>
-        </div>
-      {/if}
       {@render hintbar()}
     </section>
 
@@ -1090,6 +1080,47 @@
           <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; PS2 · .iso .chd .cso &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip ou .7z</p>
         {/if}
       </div>
+      {@render hintbar()}
+    </section>
+
+    <!-- ======================================================= AJUSTES DO JOGO -->
+    <section class="scr" class:on={top === 'game'} id="s-game">
+      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,#1a1a22,#000 70%)"></div>
+      {#if selGame}
+        <div class="aw">
+          <h1>Ajustes do jogo</h1>
+          <p class="lead">{selGame.title} · valem só para este jogo; o resto segue os ajustes gerais de vídeo.</p>
+          {#if resSteps(selGame.console).length && fixedRes(selGame) != null}
+            <!-- travada pelo ajuste automático: mostra a real e não muda -->
+            <div class="opt ro">
+              <div><b>Resolução</b>fixa enquanto o ajuste automático estiver ligado</div>
+              <span class="val">{resLabel(fixedRes(selGame)!)}</span>
+            </div>
+          {:else if resSteps(selGame.console).length}
+            <button class="opt" data-f onclick={() => cycleRes(selGame!)}>
+              <div><b>Resolução</b>{selGame.settings.resolution != null ? 'escolhida para este jogo' : 'segue a geral do console'} · aperte para trocar</div>
+              <span class="val">{selGame.settings.resolution != null ? resLabel(selGame.settings.resolution) : `geral · ${resLabel(resGeneral(selGame.console))}`}</span>
+            </button>
+          {/if}
+          {#if selGame.console === 'PS2'}
+            <button class="opt" data-f onclick={() => toggleWide(selGame!)}>
+              <div><b>Widescreen 16:9</b>nos jogos que têm patch, ocupa a largura toda da tela</div>
+              <span class="tg" class:on={wideOn(selGame)}></span>
+            </button>
+          {/if}
+          {#if selGame.compat}
+            <button class="opt" data-f onclick={() => toggleCompat(selGame!)}>
+              <div>
+                <b>Ajuste automático · {selGame.compat.fix}</b>
+                {selGame.compat.reason}
+                {#if selGame.compat.issue}<span class="bug">Bug: {selGame.compat.issue.replace(/^https?:\/\//, '')}</span>{/if}
+              </div>
+              <span class="tg" class:on={selGame.compat.on}></span>
+            </button>
+          {/if}
+          <p class="fnote">Salvar e carregar estados ficam no menu do jogo (Esc ou o botão Home do controle).</p>
+        </div>
+      {/if}
       {@render hintbar()}
     </section>
 

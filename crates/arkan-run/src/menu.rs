@@ -55,18 +55,17 @@ impl Menu {
         Self { open: false, sel: 0 }
     }
 
-    /// Move a seleção pulando itens desativados. Retorna se mudou.
+    /// Move a seleção pulando itens desativados; passa do primeiro para o último e vice-versa.
+    /// Retorna se mudou.
     pub fn step(&mut self, items: &[Item], d: i32) -> bool {
         let n = items.len() as i32;
         let mut i = self.sel as i32;
         for _ in 0..n {
-            i += d;
-            if i < 0 || i >= n {
-                return false;
-            }
+            i = (i + d).rem_euclid(n.max(1));
             if items[i as usize].enabled {
+                let moved = i as usize != self.sel;
                 self.sel = i as usize;
-                return true;
+                return moved;
             }
         }
         false
@@ -294,5 +293,21 @@ mod tests {
         draw_cheevos(&mut c, &mut f, 1.0, &mut v, |_| "ontem".into());
         // a seleção (última) continua visível depois de desenhar
         assert!(v.top > 0 && v.top <= 4);
+    }
+
+    #[test]
+    fn menu_wraps_around_skipping_disabled() {
+        let it = |enabled| Item { action: Action::Resume, label: "x", value: String::new(), enabled, note: None };
+        let items = [it(true), it(false), it(true), it(true)];
+        let mut m = Menu::new();
+        // do primeiro, para cima, vai para o último
+        assert!(m.step(&items, -1));
+        assert_eq!(m.sel, 3);
+        // do último, para baixo, volta ao primeiro
+        assert!(m.step(&items, 1));
+        assert_eq!(m.sel, 0);
+        // pula o desativado
+        assert!(m.step(&items, 1));
+        assert_eq!(m.sel, 2);
     }
 }
