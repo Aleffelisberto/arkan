@@ -255,6 +255,7 @@
   let errSeq: number | null = null
   let wasPlaying: { id: string; title: string } | null = null
   let addedSeq: number | null = null
+  let skippedSeq: number | null = null
   // cada ação que troca o estado incrementa: uma consulta que começou antes é descartada
   let gen = 0
 
@@ -285,6 +286,14 @@
       say(t.length === 1 ? `Novo jogo na biblioteca: ${t[0]}` : `${t.length} jogos novos: ${t.slice(0, 2).join(', ')}${t.length > 2 ? '…' : ''}`)
     }
     addedSeq = s.added.seq
+    // arquivo novo na pasta que não abriu (download pela metade, console que não tem...)
+    if (skippedSeq !== null && s.skipped_new.seq !== skippedSeq && s.skipped_new.files.length) {
+      const f = s.skipped_new.files
+      const why = f.length === 1 ? s.skipped.find((x) => x.file === f[0])?.reason : null
+      snd('error')
+      say(why ? `${f[0]} não entrou: ${why}` : `${f.length} arquivos não entraram na biblioteca · veja em Ajustes › Biblioteca`, true)
+    }
+    skippedSeq = s.skipped_new.seq
     wasPlaying = s.playing
     st = s
   }
@@ -1515,6 +1524,15 @@
               <div><b>Esvaziar biblioteca</b>esquece as pastas; arquivos, saves e tempo de jogo ficam no disco</div>
               <span class="val">{confirmClear ? 'aperte de novo para confirmar' : ''}</span>
             </button>
+            {#if st?.skipped.length}
+              <h2>Ficaram de fora</h2>
+              {#each st.skipped.slice(0, 40) as s (s.dir + s.file)}
+                <button class="opt" data-f>
+                  <div><b>{s.file}</b>{s.reason} · <span class="mono">{s.dir}</span></div>
+                </button>
+              {/each}
+              {#if st.skipped.length > 40}<p class="dimv">e mais {st.skipped.length - 40}</p>{/if}
+            {/if}
           {:else if cat === 'Sistema'}
             <h2>Sistema</h2>
             <button class="opt" data-f onclick={() => setVideo({ hub_fullscreen: !st?.video.hub_fullscreen })}>

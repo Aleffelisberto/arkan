@@ -94,7 +94,20 @@ struct Hub {
     /// Jogos que apareceram sozinhos nas pastas: (contador, títulos). A interface avisa
     /// quando o contador muda.
     added: (u64, Vec<String>),
+    /// Arquivos das pastas que não viraram jogo, com o motivo; e, como em `added`, um
+    /// contador e os nomes dos que apareceram agora, para a interface avisar uma vez.
+    skipped: Vec<arkan_library::Skipped>,
+    skipped_new: (u64, Vec<String>),
     sync: SyncStatus,
+}
+
+/// Caminho para mostrar: "~/Downloads" em vez do caminho inteiro da pasta pessoal.
+fn tilde(p: &Path) -> String {
+    let home = dirs::home_dir().unwrap_or_default();
+    match p.strip_prefix(&home) {
+        Ok(r) if !home.as_os_str().is_empty() => format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()),
+        _ => p.display().to_string(),
+    }
 }
 
 fn now() -> u64 {
@@ -111,7 +124,7 @@ impl Hub {
     fn load(data: PathBuf) -> Self {
         let config: Config = read_json(&data.join("config.json")).unwrap_or_default();
         let stats = read_json(&data.join("stats.json")).unwrap_or_default();
-        let games = arkan_library::scan(&config.folders);
+        let (games, skipped) = arkan_library::scan_report(&config.folders);
         import_bios(&data, &config.folders);
         Hub {
             data,
@@ -123,6 +136,8 @@ impl Hub {
             last_error: None,
             error_seq: 0,
             added: (0, vec![]),
+            skipped,
+            skipped_new: (0, vec![]),
             sync: SyncStatus::default(),
         }
     }
@@ -278,6 +293,13 @@ impl Hub {
             "error": self.last_error,
             "error_seq": self.error_seq,
             "added": {"seq": self.added.0, "titles": self.added.1},
+            // arquivos que ficaram de fora: nome, pasta (já pronta para mostrar) e por quê
+            "skipped": self.skipped.iter().map(|s| serde_json::json!({
+                "file": s.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                "dir": s.path.parent().map(tilde),
+                "reason": s.reason,
+            })).collect::<Vec<_>>(),
+            "skipped_new": {"seq": self.skipped_new.0, "files": self.skipped_new.1},
             "sync": {
                 "dir": self.config.sync_dir,
                 "last": self.sync.last,
@@ -307,11 +329,12 @@ fn rescan(hub: &Mutex<Hub>) {
         let h = lock(hub);
         (h.config.folders.clone(), h.data.clone())
     };
-    let games = arkan_library::scan(&folders);
+    let (games, skipped) = arkan_library::scan_report(&folders);
     import_bios(&data, &folders);
     let mut h = lock(hub);
     if h.config.folders == folders {
         h.games = games;
+        h.skipped = skipped;
     }
 }
 
@@ -411,7 +434,7 @@ fn watch_folders(hub: Arc<Mutex<Hub>>) {
             continue;
         }
         last = fp;
-        let games = arkan_library::scan(&dirs);
+        let (games, skipped) = arkan_library::scan_report(&dirs);
         let data = lock(&hub).data.clone();
         import_bios(&data, &dirs);
         let mut h = lock(&hub);
@@ -423,6 +446,16 @@ fn watch_folders(hub: Arc<Mutex<Hub>>) {
         if !new.is_empty() {
             println!("jogos novos: {}", new.join(", "));
             h.added = (h.added.0 + 1, new);
+        }
+        // arquivo novo que não deu para abrir (ex.: download que parou no meio): avisa uma vez
+        let left: Vec<String> = skipped
+            .iter()
+            .filter(|s| !h.skipped.iter().any(|o| o.path == s.path))
+            .filter_map(|s| s.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        h.skipped = skipped;
+        if !left.is_empty() {
+            h.skipped_new = (h.skipped_new.0 + 1, left);
         }
     }
 }

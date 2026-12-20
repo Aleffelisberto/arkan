@@ -117,6 +117,10 @@ export interface State {
   resolution_steps: Partial<Record<Console, number[]>>
   /** jogos que apareceram sozinhos nas pastas; avisar quando seq muda */
   added: { seq: number; titles: string[] }
+  /** arquivos das pastas que não viraram jogo, com o motivo (dir já vem pronto para mostrar) */
+  skipped: { file: string; dir: string; reason: string }[]
+  /** arquivos que acabaram de ficar de fora; avisar quando seq muda */
+  skipped_new: { seq: number; files: string[] }
   ps1_bios: string | null
   ps2_bios: string | null
   /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */

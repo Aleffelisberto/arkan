@@ -450,3 +450,27 @@ topo), sem precisar de nada além do que o Arkan já tem.
   cresce sem versão nova) e, sem internet, a cópia embutida. Jogos em zip são extraídos e
   ganham o nome do jogo, já que homebrew não está nas listas de jogos conhecidos. A capa é a
   gerada (`placeholder.ts`). Cartões que já estão na biblioteca viram "jogar".
+
+## Arquivos que não aparecem
+
+Arquivos baixados chegam com nome errado, pela metade ou de um console que o Arkan não tem, e
+antes simplesmente sumiam. Agora a busca olha o conteúdo e, quando não dá para abrir, diz por
+quê (`sniff.rs`, `examine`, `scan_report`).
+
+- **Formato pelo conteúdo, não pelo nome.** Um `.7z` renomeado para `.zip` (caso real: PES
+  2013) é aberto como 7z; o tipo vem dos primeiros bytes. `.bin`, `.img`, `.mdf` e `.rom` não
+  dizem o console: o Arkan lê o cabeçalho (N64, GBA, SNES; NES, Game Boy e Mega Drive viram
+  "console que ainda não tem") e, se não for cartucho, o sistema de arquivos do disco. Dentro
+  de zip e 7z vale o mesmo para a maior entrada com essas extensões.
+- **O disco diz o que é** (`disc::Kind`): `SYSTEM.CNF` decide PS1 ou PS2; os primeiros jogos de
+  PS1 só têm `PSX.EXE`; `UMD_DATA.BIN`/`PSP_GAME` é PSP; GameCube e Wii pelo número mágico do
+  cabeçalho. Um `.iso` que é ISO 9660 sem nada disso (instalador, backup) não vira "jogo de
+  PS2". Disco ilegível fica com o que a extensão diz, como antes; só os de extensão genérica
+  (`.bin`) não viram jogo no escuro.
+- **Motivos** que aparecem em Ajustes › Biblioteca ("Ficaram de fora") e num aviso quando o
+  arquivo cai na pasta com o Arkan aberto: ainda baixando (`.crdownload`, `.part`, pasta
+  `.download` do Safari), parte de arquivo dividido (`.7z.001`, `.z01`, `.part2.rar`), `.rar`
+  (não abrimos: extrair), compactado dentro de compactado, compactado que não abre (download
+  pela metade), `.cue` sem a faixa ao lado, e console que o Arkan não tem (pela extensão ou
+  pelo conteúdo). Arquivo comum que não é jogo (foto, pdf, firmware) não aparece na lista.
+- As faixas citadas por um `.cue` não são examinadas como jogos soltos.
