@@ -230,6 +230,16 @@
     api.suggest().then((x) => (sugg = x)).catch(() => (sugg = sugg ?? []))
   }
 
+  // Select + Y no controle (ou F11 no navegador; no Mac o sistema fica com o F11): no app pede à
+  // janela nativa, no navegador usa a API da página
+  function toggleFullscreen() {
+    snd('ok')
+    const ipc = (window as unknown as { ipc?: { postMessage: (m: string) => void } }).ipc
+    if (ipc) ipc.postMessage('fullscreen')
+    else if (document.fullscreenElement) document.exitFullscreen()
+    else document.documentElement.requestFullscreen().catch(() => {})
+  }
+
   function back() {
     if (osk) return closeOsk()
     if (st?.playing) return
@@ -655,7 +665,7 @@
     const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
     const map: Record<string, () => void> = {
       ArrowLeft: () => move('l'), ArrowRight: () => move('r'), ArrowUp: () => move('u'), ArrowDown: () => move('d'),
-      Enter: () => press(), ' ': () => press(), Escape: back, Backspace: back,
+      Enter: () => press(), ' ': () => press(), Escape: back, Backspace: back, F11: toggleFullscreen,
       ...(cons ? { q: () => cycle(-1), e: () => cycle(1), PageUp: () => cycle(-1), PageDown: () => cycle(1) } : {}),
     }
     const f = map[k]
@@ -686,6 +696,7 @@
       if (hp.has('LeftTrigger')) down.add('lb')
       if (hp.has('RightTrigger')) down.add('rb')
       if (hp.has('Start')) down.add('start')
+      if (hp.has('Select')) down.add('select')
       for (const p of pads) {
         if (!p) continue
         const b = (i: number) => !!p.buttons[i]?.pressed
@@ -701,6 +712,7 @@
         if (b(4)) down.add('lb')
         if (b(5)) down.add('rb')
         if (b(9)) down.add('start')
+        if (b(8)) down.add('select')
       }
       if (down.size) usingPad = true
       for (const k of [...held.keys()]) if (!down.has(k)) held.delete(k)
@@ -711,7 +723,8 @@
           held.set(k, since == null ? t : t - 270)
           if (launching || capturing || !document.hasFocus()) continue
           const cons = (top === 'home' || top === 'lib') && !st?.playing && !osk
-          if (k === 'a') press(true)
+          if (k === 'y' && down.has('select')) toggleFullscreen()
+          else if (k === 'a') press(true)
           else if (k === 'b') back()
           else if (osk && k === 'x') oskKey?.('⌫')
           else if (osk && k === 'y') oskKey?.(' ')
@@ -1253,7 +1266,7 @@
               <div><b>Scanlines</b>linhas finas como numa TV de tubo</div><span class="tg" class:on={st?.video.scanlines}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ fullscreen: !st?.video.fullscreen })}>
-              <div><b>Abrir em tela cheia</b>o jogo já começa ocupando a tela toda</div><span class="tg" class:on={st?.video.fullscreen}></span>
+              <div><b>Abrir em tela cheia</b>o jogo já começa ocupando a tela toda · Select + Y no controle entra e sai da tela cheia a qualquer hora, no Arkan e no jogo</div><span class="tg" class:on={st?.video.fullscreen}></span>
             </button>
             <button class="opt" data-f onclick={() => setVideo({ scale: (st?.video.scale ?? 3) >= 5 ? 2 : (st?.video.scale ?? 3) + 1 })}>
               <div><b>Tamanho da janela</b>em múltiplos da resolução original · 256×224 no SNES</div><span class="val">{st?.video.scale ?? 3}×</span>

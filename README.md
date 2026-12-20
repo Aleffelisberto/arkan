@@ -75,8 +75,9 @@ No hub: direcional ou setas para andar, **A**/Enter para escolher, **B**/Esc par
 **LB**/**RB** (ou Q/E) para trocar de console. Num campo de texto, o A abre um teclado na tela.
 
 Durante o jogo, o **botão central** do controle (ou Esc) pausa e abre o menu do Arkan: salvar,
-carregar, filtros, resolução, conquistas e sair. Atalhos rápidos: **Select + RB** salva e
-**Select + LB** carrega.
+carregar, filtros, resolução, conquistas e sair. Atalhos rápidos: **Select + RB** salva,
+**Select + LB** carrega e **Select + Y** (△ no PlayStation) liga e desliga a tela cheia, no
+jogo e no hub. Nada de levantar do sofá.
 
 <details>
 <summary>Teclado durante o jogo</summary>

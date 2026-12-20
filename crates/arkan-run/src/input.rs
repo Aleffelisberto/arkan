@@ -16,6 +16,8 @@ pub enum Nav {
     SaveState,
     /// Select + LB: carrega o estado do slot 1.
     LoadState,
+    /// Select + Y (botão de cima, △ no PlayStation): entra ou sai da tela cheia.
+    Fullscreen,
 }
 
 /// Como os direcionais do teclado e do controle chegam ao console.
@@ -410,10 +412,11 @@ impl Input {
                 Button::Select if start_held => self.nav.push(Nav::Menu),
                 Button::RightTrigger if select_held => self.nav.push(Nav::SaveState),
                 Button::LeftTrigger if select_held => self.nav.push(Nav::LoadState),
+                Button::North if select_held => self.nav.push(Nav::Fullscreen),
                 _ => {}
             }
-            // o RB/LB do atalho não chega ao jogo
-            if select_held && matches!(b, Button::RightTrigger | Button::LeftTrigger) {
+            // o RB/LB/Y do atalho não chega ao jogo
+            if select_held && matches!(b, Button::RightTrigger | Button::LeftTrigger | Button::North) {
                 return;
             }
         }
@@ -479,6 +482,15 @@ mod tests {
         i.pad_button(RightTrigger, true, false, false);
         assert!(i.take_nav().is_empty());
         assert_ne!(i.state()[0], 0);
+    }
+
+    #[test]
+    fn select_plus_north_is_fullscreen() {
+        use gilrs::Button::*;
+        let mut i = Input::new(super::Mode::Digital, &arkan_library::controls::Controls::default());
+        i.pad_button(North, true, true, false);
+        assert_eq!(i.take_nav(), vec![Nav::Fullscreen]);
+        assert_eq!(i.state()[0], 0);
     }
 
     #[test]

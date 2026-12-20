@@ -359,3 +359,7 @@ Registro das decisões tomadas antes do código, para consulta.
 - **Bateria no menu do jogo:** o `arkan-run` lê a bateria a cada minuto (`pmset` no Mac,
   `/sys/class/power_supply` no Linux), mostra no canto do menu e avisa uma vez ao passar de
   20% e de 10% fora da tomada. Sem bateria (desktop), não mostra nada.
+- **Tela cheia pelo controle:** Select + Y (o botão de cima, △ no PlayStation) entra e sai da
+  tela cheia, no jogo e no hub. No jogo, o Y do atalho não chega ao console, como o RB/LB dos
+  atalhos de estado. No app, a página pede à janela nativa por IPC do WebView (`fullscreen`);
+  no navegador, usa a API de tela cheia da página.

@@ -22,6 +22,8 @@ enum UserEvent {
     /// Periódico: botões do controle e janela do jogo na frente.
     Tick,
     Menu(muda::MenuId),
+    /// A interface pediu para entrar ou sair da tela cheia (atalho do controle).
+    ToggleFullscreen,
 }
 
 /// Pasta de dados; `ARKAN_DATA` aponta para outra (testes com dados separados).
@@ -256,6 +258,15 @@ pub fn main() {
         .with_url(api("/"))
         .with_autoplay(true)
         .with_background_color((0, 0, 0, 255))
+        // a página não tem como pôr a janela nativa em tela cheia: pede por aqui
+        .with_ipc_handler({
+            let proxy = proxy.clone();
+            move |req: wry::http::Request<String>| {
+                if req.body() == "fullscreen" {
+                    let _ = proxy.send_event(UserEvent::ToggleFullscreen);
+                }
+            }
+        })
         // links para fora (ex.: o site do RetroAchievements) abrem no navegador
         .with_navigation_handler(|url: String| {
             let local = url.starts_with(&api("/")) || url == "about:blank";
@@ -325,6 +336,10 @@ pub fn main() {
                         activate(pid);
                     }
                 }
+            }
+            Event::UserEvent(UserEvent::ToggleFullscreen) if !playing => {
+                let fs = window.fullscreen().is_some();
+                window.set_fullscreen((!fs).then_some(tao::window::Fullscreen::Borderless(None)));
             }
             Event::UserEvent(UserEvent::Menu(id)) if id == quit_id => exit = true,
             Event::UserEvent(UserEvent::Menu(id)) if id == reload_id => {

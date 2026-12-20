@@ -1266,6 +1266,11 @@ impl App {
 
     fn menu_nav(&mut self, n: input::Nav, el: &ActiveEventLoop) {
         use input::Nav;
+        // tela cheia vale com o jogo rodando ou com o menu aberto
+        if n == Nav::Fullscreen {
+            self.act(Action::Fullscreen, el);
+            return;
+        }
         if !self.menu.open {
             match n {
                 Nav::Menu => self.open_menu(),
@@ -1288,7 +1293,7 @@ impl App {
                 }
                 Nav::Menu => self.close_menu(),
                 // atalhos de estado só valem com o jogo rodando
-                Nav::Ok | Nav::SaveState | Nav::LoadState => {}
+                Nav::Ok | Nav::SaveState | Nav::LoadState | Nav::Fullscreen => {}
             }
             return;
         }
@@ -1304,7 +1309,7 @@ impl App {
                 self.act(a, el);
             }
             Nav::Back | Nav::Menu => self.close_menu(),
-            Nav::SaveState | Nav::LoadState => {}
+            Nav::SaveState | Nav::LoadState | Nav::Fullscreen => {}
         }
     }
 
