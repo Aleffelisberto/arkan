@@ -211,6 +211,7 @@ dependencies = [
  "fontdue",
  "gilrs",
  "hidapi",
+ "objc2 0.5.3",
  "pico-args",
  "pollster",
  "wgpu",

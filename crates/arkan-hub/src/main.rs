@@ -584,7 +584,8 @@ fn app_window(data: &Path) -> Option<String> {
     std::env::var_os("ARKAN_APP")?;
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("window.json")).ok()?).ok()?;
     let n = |k: &str| v[k].as_f64();
-    Some(format!("{},{},{},{}", n("x")?, n("y")?, n("w")?, n("h")?))
+    let fs = if v["fs"].as_bool() == Some(true) { ",1" } else { "" };
+    Some(format!("{},{},{},{}{fs}", n("x")?, n("y")?, n("w")?, n("h")?))
 }
 
 fn runtime_bin() -> PathBuf {

@@ -103,7 +103,8 @@ fn stop_hub(child: &mut Child) {
 
 /// Posição e tamanho da área de conteúdo (sem a barra de título), em pontos. É o que o jogo usa
 /// para cobrir exatamente o hub, e o que o tao e o winit esperam em `with_position`.
-fn save_geometry(data: &Path, w: &Window) {
+/// Grava só se mudou (`last` guarda o último conteúdo gravado).
+fn save_geometry(data: &Path, w: &Window, last: &mut String) {
     if w.is_minimized() || !w.is_visible() {
         return;
     }
@@ -111,8 +112,13 @@ fn save_geometry(data: &Path, w: &Window) {
     let (Ok(inner), size) = (w.inner_position(), w.inner_size()) else { return };
     let inner: LogicalPosition<f64> = inner.to_logical(s);
     let size: LogicalSize<f64> = size.to_logical(s);
-    let v = serde_json::json!({"x": inner.x, "y": inner.y, "w": size.width, "h": size.height});
-    let _ = std::fs::write(data.join("window.json"), v.to_string());
+    // tela cheia: o jogo também abre em tela cheia, no mesmo monitor
+    let fs = w.fullscreen().is_some();
+    let v = serde_json::json!({"x": inner.x, "y": inner.y, "w": size.width, "h": size.height, "fs": fs}).to_string();
+    if *last != v {
+        let _ = std::fs::write(data.join("window.json"), &v);
+        *last = v;
+    }
 }
 
 /// Última posição e tamanho, para abrir onde estava.
@@ -269,7 +275,8 @@ pub fn main() {
             std::process::exit(1);
         }
     };
-    save_geometry(&data, &window);
+    let mut geom = String::new();
+    save_geometry(&data, &window, &mut geom);
     watch_playing(proxy);
 
     let (quit_id, reload_id) = (quit.id().clone(), reload.id().clone());
@@ -282,7 +289,7 @@ pub fn main() {
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => exit = true,
             Event::WindowEvent { event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } if !playing => {
-                save_geometry(&data, &window)
+                save_geometry(&data, &window, &mut geom)
             }
             // o jogo abriu por cima e ficou com o foco: a janela do app sai da frente
             Event::WindowEvent { event: WindowEvent::Focused(false), .. } if playing => window.set_visible(false),
@@ -299,6 +306,11 @@ pub fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Tick) => {
+                // nem toda mudança de janela gera evento (tela cheia, monitor trocado, Spaces):
+                // conferida sempre, o jogo abre do jeito que o hub está agora
+                if !playing {
+                    save_geometry(&data, &window, &mut geom);
+                }
                 // o Home do controle fica com o Arkan, não abre a Central de Controle
                 if Instant::now() >= next_claim {
                     next_claim = Instant::now() + Duration::from_secs(2);
@@ -318,7 +330,7 @@ pub fn main() {
             _ => {}
         }
         if exit {
-            save_geometry(&data, &window);
+            save_geometry(&data, &window, &mut geom);
             if let Some(h) = hub.as_mut() {
                 stop_hub(h);
             }

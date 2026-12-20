@@ -67,6 +67,47 @@ struct Args {
     window: Option<WindowGeom>,
 }
 
+/// Aberto pelo app no macOS, o jogo é um app acessório (sem Dock), e a tela cheia nativa (um
+/// Space próprio) não funciona para ele: fica só maximizado. Lá usamos a tela cheia "simples",
+/// que cobre o monitor inteiro (barra de menus e Dock somem) sem trocar de Space.
+fn simple_fs(from_app: bool) -> bool {
+    cfg!(target_os = "macos") && from_app
+}
+
+fn set_fullscreen(w: &Window, on: bool, from_app: bool) {
+    #[cfg(target_os = "macos")]
+    if simple_fs(from_app) {
+        use winit::platform::macos::WindowExtMacOS;
+        w.set_simple_fullscreen(on);
+        above_menu_bar(w, on && w.has_focus());
+        return;
+    }
+    let _ = from_app;
+    w.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+}
+
+/// Na tela cheia simples de um app acessório a barra de menus (do app de antes) fica por cima.
+/// Com o jogo em foco a janela sobe acima dela; sem foco volta ao normal, para não cobrir os
+/// outros apps.
+#[cfg(target_os = "macos")]
+fn above_menu_bar(w: &Window, on: bool) {
+    use objc2::runtime::AnyObject;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(h) = w.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = h.as_raw() else { return };
+    // NSMainMenuWindowLevel = 24; NSNormalWindowLevel = 0
+    let level: isize = if on { 25 } else { 0 };
+    unsafe {
+        let view = h.ns_view.as_ptr() as *mut AnyObject;
+        let win: *mut AnyObject = objc2::msg_send![view, window];
+        if !win.is_null() {
+            let _: () = objc2::msg_send![win, setLevel: level];
+            // a sombra desenha um contorno claro de 1 px em volta da tela
+            let _: () = objc2::msg_send![win, setHasShadow: !on];
+        }
+    }
+}
+
 /// Onde abrir a janela: canto de cima à esquerda e tamanho da área do jogo, em pontos.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WindowGeom {
@@ -74,6 +115,8 @@ struct WindowGeom {
     y: f64,
     w: f64,
     h: f64,
+    /// a janela do app estava em tela cheia
+    fs: bool,
 }
 
 impl std::str::FromStr for WindowGeom {
@@ -81,8 +124,9 @@ impl std::str::FromStr for WindowGeom {
     fn from_str(s: &str) -> Result<Self> {
         let v: Vec<f64> = s.split(',').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>()?;
         match v[..] {
-            [x, y, w, h] if w >= 160.0 && h >= 120.0 => Ok(Self { x, y, w, h }),
-            _ => anyhow::bail!("--window espera x,y,largura,altura, veio {s:?}"),
+            [x, y, w, h] if w >= 160.0 && h >= 120.0 => Ok(Self { x, y, w, h, fs: false }),
+            [x, y, w, h, f] if w >= 160.0 && h >= 120.0 => Ok(Self { x, y, w, h, fs: f != 0.0 }),
+            _ => anyhow::bail!("--window espera x,y,largura,altura[,telacheia], veio {s:?}"),
         }
     }
 }
@@ -281,6 +325,10 @@ fn main() -> Result<()> {
 
     let mut app = App::new(core, stem, dirs, args.data.clone(), video, game);
     app.window_geom = args.window;
+    // aberto pelo app: tela cheia segue a janela do hub, não a última escolha guardada
+    if let Some(g) = args.window {
+        app.video.fullscreen = g.fs;
+    }
     app.load_sram();
     if args.resume {
         app.resume();
@@ -1147,7 +1195,7 @@ impl App {
         if let Some(w) = &self.window {
             // o estado da janela muda de forma assíncrona (Wayland): guardamos o pedido
             self.video.fullscreen = !self.video.fullscreen;
-            w.set_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
+            set_fullscreen(w, self.video.fullscreen, self.window_geom.is_some());
         }
         self.save_video();
     }
@@ -1328,7 +1376,7 @@ impl ApplicationHandler for App {
         let mut attrs = Window::default_attributes()
             .with_title(if self.window_geom.is_some() { "Arkan".to_string() } else { format!("Arkan · {}", self.stem) })
             .with_inner_size(LogicalSize::new(w, h))
-            .with_fullscreen(self.video.fullscreen.then_some(Fullscreen::Borderless(None)));
+            .with_fullscreen((self.video.fullscreen && !simple_fs(self.window_geom.is_some())).then_some(Fullscreen::Borderless(None)));
         // aberto pelo app: ocupa o lugar exato da janela do Arkan
         if let Some(g) = self.window_geom {
             attrs = attrs.with_position(winit::dpi::LogicalPosition::new(g.x, g.y)).with_inner_size(LogicalSize::new(g.w, g.h));
@@ -1349,11 +1397,20 @@ impl ApplicationHandler for App {
                 return;
             }
         }
+        if self.video.fullscreen && simple_fs(self.window_geom.is_some()) {
+            set_fullscreen(&window, true, true);
+        }
         self.window = Some(window);
         self.next_frame = Instant::now();
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(target_os = "macos")]
+        if let (WindowEvent::Focused(f), Some(w)) = (&event, &self.window) {
+            if self.video.fullscreen && simple_fs(self.window_geom.is_some()) {
+                above_menu_bar(w, *f);
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.quit(el),
             WindowEvent::Resized(size) => {

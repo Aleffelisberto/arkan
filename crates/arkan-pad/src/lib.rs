@@ -183,8 +183,8 @@ struct Decoder {
     buttons: [u8; 3],
     axes: [f32; 4],
     cal: [Cal; 2],
-    /// GameSir no modo Switch: botões pelo nome do Xbox (ver `by_label`) e o vertical dos
-    /// analógicos invertido em relação ao Pro Controller (medido: para cima sai negativo)
+    /// GameSir no modo Switch: botões pelo nome do Xbox (ver `by_label`). Os analógicos seguem
+    /// o Pro Controller (medido no God of War: para cima sai positivo, como no original)
     xbox_labels: bool,
 }
 
@@ -202,11 +202,8 @@ impl Decoder {
         }
         self.buttons.copy_from_slice(&r[3..6]);
         let (l, rr) = sticks(r);
-        let (lx, mut ly) = self.cal[0].apply(l);
-        let (rx, mut ry) = self.cal[1].apply(rr);
-        if self.xbox_labels {
-            (ly, ry) = (-ly, -ry);
-        }
+        let (lx, ly) = self.cal[0].apply(l);
+        let (rx, ry) = self.cal[1].apply(rr);
         for (i, (axis, v)) in [(Axis::LeftStickX, lx), (Axis::LeftStickY, ly), (Axis::RightStickX, rx), (Axis::RightStickY, ry)]
             .into_iter()
             .enumerate()
@@ -405,10 +402,10 @@ mod tests {
         r[3] = 0x08 | 0x01; // A e Y da Nintendo
         d.feed(&r, &mut out);
         assert_eq!(out, vec![Event::Button(Button::North, true), Event::Button(Button::South, true)]);
-        // e o vertical vem invertido: valor cru abaixo do centro é "para cima"
+        // os analógicos não mudam: valor cru acima do centro é "para cima", como no Pro Controller
         out.clear();
         let mut r = IDLE;
-        let y = 0x800u16 - 0x600;
+        let y = 0x800u16 + 0x600;
         r[7] = (r[7] & 0x0F) | ((y & 0x0F) << 4) as u8;
         r[8] = (y >> 4) as u8;
         d.feed(&r, &mut out);
