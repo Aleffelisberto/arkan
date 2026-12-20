@@ -31,6 +31,10 @@
 > para eles chegam depois. Achou um bug?
 > [Conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
 
+<p align="center">
+  <img src="docs/imagens/navegando.webp" width="880" alt="Navegando pela biblioteca do Arkan com o teclado: os jogos passam um a um e as abas trocam de console">
+</p>
+
 ## O que é isso?
 
 O Arkan é um hub de emuladores que tenta parecer o menu de um console moderno, e não uma
@@ -42,6 +46,49 @@ mGBA) e já vem com os ajustes que a gente descobriu no caminho, para você não
 fórum nenhum.
 
 > O Arkan não vem com jogos e não baixa jogos comerciais. Use os seus.
+
+## Por que o Arkan?
+
+É como ter um console moderno dos jogos antigos no seu computador: você liga, escolhe o jogo
+com o controle e joga. O Arkan cuida de tudo o que antes pedia tutorial e fórum.
+
+O RetroArch é poderoso, mas é uma central de configurações. ES-DE, Batocera e LaunchBox são
+vitrines bonitas que abrem outro programa para jogar. O OpenEmu é simples, mas pensado para
+mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
+
+- **Zero configuração de verdade.** Ele acha os jogos até pelo conteúdo (nome ou extensão
+  errados não atrapalham), pega a BIOS sozinho, baixa as capas, recomenda a resolução para a
+  sua tela e liga os ajustes que cada jogo precisa, mostrando o porquê.
+- **Do menu ao jogo, é o mesmo console.** O menu durante o jogo é do próprio Arkan, com o mesmo
+  visual e o mesmo controle; o "Continuar" volta exatamente onde você parou; ⌂ três vezes abre
+  o Arkan; dá para mudar o volume do computador e ver a bateria do controle sem sair do sofá.
+- **Feito para quem joga, não para quem configura.** Em português, sem jargão, tudo pelo
+  controle (ou teclado, ou mouse) e sem janelas do sistema no caminho.
+- **Controles do mundo real.** Trata o que os outros ignoram, como controles no modo Switch
+  que mandam bateria falsa ou botões trocados, e a zona morta dos analógicos.
+- **PS2 que roda bem no Mac com Apple Silicon,** com o emulador já dentro do app e ajustes de
+  desempenho.
+- **Extras de console moderno:** conquistas (RetroAchievements, até sem internet), saves em
+  vários computadores, jogos livres para baixar e proteção de tela com os seus jogos.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/imagens/inicio.jpg" alt="Tela inicial com os jogos em fila, separados por console"></td>
+    <td width="50%"><img src="docs/imagens/menu-do-jogo.jpg" alt="Menu do Arkan aberto por cima de um jogo de GBA: salvar, carregar, volume e filtros"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A biblioteca: escolha o console e o jogo pelo controle</sub></td>
+    <td align="center"><sub>Durante o jogo, o botão central abre o menu do Arkan</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/imagens/descobrir.jpg" alt="Tela Descobrir com a curiosidade do dia e jogos livres para baixar"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Descobrir: jogos feitos por fãs, de graça, que entram na biblioteca com um botão</sub></td>
+  </tr>
+</table>
+
+<sub>As imagens usam só jogos livres do Descobrir (Anguna, Skyland, Styx…).</sub>
 
 ## O que ele faz
 
