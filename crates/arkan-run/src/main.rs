@@ -108,6 +108,29 @@ fn above_menu_bar(w: &Window, on: bool) {
     }
 }
 
+/// O hub em tela cheia do macOS ocupa um espaço (Space) só dele. Sem isto a janela do jogo
+/// nasce no espaço da mesa e o macOS desliza até lá, como se abrisse em outra aba. Com
+/// `MoveToActiveSpace` e `FullScreenAuxiliary` ela aparece no espaço onde o jogador está,
+/// inclusive por cima do hub em tela cheia.
+#[cfg(target_os = "macos")]
+fn join_active_space(w: &Window) {
+    use objc2::runtime::AnyObject;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(h) = w.window_handle() else { return };
+    let RawWindowHandle::AppKit(h) = h.as_raw() else { return };
+    // NSWindowCollectionBehaviorMoveToActiveSpace = 1 << 1, FullScreenAuxiliary = 1 << 8
+    const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+    const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+    unsafe {
+        let view = h.ns_view.as_ptr() as *mut AnyObject;
+        let win: *mut AnyObject = objc2::msg_send![view, window];
+        if !win.is_null() {
+            let cur: usize = objc2::msg_send![win, collectionBehavior];
+            let _: () = objc2::msg_send![win, setCollectionBehavior: cur | MOVE_TO_ACTIVE_SPACE | FULL_SCREEN_AUXILIARY];
+        }
+    }
+}
+
 /// Onde abrir a janela: canto de cima à esquerda e tamanho da área do jogo, em pontos.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WindowGeom {
@@ -1380,6 +1403,11 @@ impl ApplicationHandler for App {
         // aberto pelo app: ocupa o lugar exato da janela do Arkan
         if let Some(g) = self.window_geom {
             attrs = attrs.with_position(winit::dpi::LogicalPosition::new(g.x, g.y)).with_inner_size(LogicalSize::new(g.w, g.h));
+            // nasce escondida: o espaço (Space) onde ela aparece é decidido antes de mostrar
+            #[cfg(target_os = "macos")]
+            {
+                attrs = attrs.with_visible(false);
+            }
         }
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1397,8 +1425,17 @@ impl ApplicationHandler for App {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.window_geom.is_some() {
+            join_active_space(&window);
+        }
         if self.video.fullscreen && simple_fs(self.window_geom.is_some()) {
             set_fullscreen(&window, true, true);
+        }
+        #[cfg(target_os = "macos")]
+        if self.window_geom.is_some() {
+            window.set_visible(true);
+            window.focus_window();
         }
         self.window = Some(window);
         self.next_frame = Instant::now();
