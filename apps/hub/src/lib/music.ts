@@ -226,6 +226,10 @@ function scheduleBar(c: AudioContext, t: number) {
 
 function tick() {
   if (!ac || !playing) return
+  // Com a janela de lado, o navegador segura os timers. Ao voltar, a música recomeça do agora:
+  // recuperar os compassos perdidos agendaria centenas de notas de uma vez e entupiria o áudio,
+  // atrasando também os sons do menu (que usam o mesmo contexto).
+  if (nextBar < ac.currentTime) nextBar = ac.currentTime + 0.1
   while (nextBar < ac.currentTime + 1.5) {
     scheduleBar(ac, nextBar)
     nextBar += BAR

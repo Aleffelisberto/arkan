@@ -4,7 +4,7 @@
   import Cover from './lib/Cover.svelte'
   import Osk from './lib/Osk.svelte'
   import Controls from './lib/Controls.svelte'
-  import { snd, sfxOn, setSfx, audioCtx } from './lib/sound'
+  import { snd, sfxOn, setSfx, unlockAudio } from './lib/sound'
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
 
   type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach'
@@ -577,9 +577,13 @@
   }
 
   // controle (Gamepad API): A abre, B volta, LB/RB troca de console
+  // `padStep` roda a cada pintura (Gamepad API, repetição ao segurar) e também assim que o
+  // hub entrega um aperto: com a tela pesada (capas desfocadas em tela cheia) a pintura
+  // atrasa, e o aperto com ela.
+  let padStep: (t: number) => void = () => {}
   function padLoop() {
     const held = new Map<string, number>()
-    const step = (t: number) => {
+    padStep = (t: number) => {
       const pads = navigator.getGamepads?.() ?? []
       const down = new Set<string>()
       // controle lido pelo hub (o Chrome do Mac não mostra todos)
@@ -631,9 +635,12 @@
           else if ('lrud'.includes(k)) move(k as 'l' | 'r' | 'u' | 'd')
         }
       }
-      requestAnimationFrame(step)
     }
-    requestAnimationFrame(step)
+    const frame = (t: number) => {
+      padStep(t)
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
   }
 
   let oskKey: ((k: string) => void) | undefined = $state()
@@ -655,10 +662,7 @@
     const onVis = () => (hidden = document.hidden)
     document.addEventListener('visibilitychange', onVis)
     // sem a flag de autoplay (navegador comum), o áudio só pode começar depois de um gesto
-    const unlock = () => {
-      const c = audioCtx()
-      if (c?.state === 'suspended') void c.resume()
-    }
+    const unlock = unlockAudio
     addEventListener('keydown', unlock, { capture: true })
     addEventListener('pointerdown', unlock, { capture: true })
     const fit = () => (scale = Math.min(innerWidth / 1280, innerHeight / 720))
@@ -679,8 +683,8 @@
       refocus()
       poll()
     })
-    watchHubPad()
     padLoop()
+    watchHubPad(() => padStep(performance.now()))
     return () => {
       removeEventListener('resize', fit)
       clearInterval(ci)
@@ -858,7 +862,7 @@
       {:else if sel?.kind === 'add'}
         <div class="gtitle"><h1>{games.length ? 'Adicionar mais jogos' : 'Sua biblioteca está vazia'}</h1></div>
         <p class="lead2">
-          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, PS2, N64 e GBA (também dentro de <b>.zip</b>), busca as capas e guarda o tempo de jogo.
+          Aponte uma pasta com seus jogos. O Arkan reconhece jogos de SNES, PS1, PS2, N64 e GBA (também dentro de <b>.zip</b> e <b>.7z</b>), busca as capas e guarda o tempo de jogo.
         </p>
       {:else if sel?.kind === 'all'}
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
@@ -1022,7 +1026,7 @@
               </button>
             {/each}
           {/if}
-          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; PS2 · .iso .chd .cso &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip</p>
+          <p class="fmt">SNES · .sfc .smc &nbsp;&nbsp; PS1 · .cue .chd .pbp &nbsp;&nbsp; PS2 · .iso .chd .cso &nbsp;&nbsp; N64 · .z64 .n64 .v64 &nbsp;&nbsp; GBA · .gba &nbsp;&nbsp; e .zip ou .7z</p>
         {/if}
       </div>
       {@render hintbar()}

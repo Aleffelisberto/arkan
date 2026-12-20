@@ -289,7 +289,38 @@ Registro das decisões tomadas antes do código, para consulta.
   e o runtime ignoram os eventos do gilrs para esse controle. Botões pela posição, como nos
   outros controles: no layout da Nintendo o B (embaixo) é o "South". O GameSir no modo Switch
   é diferente: manda os botões pelo nome do Xbox impresso neles (o "A" de baixo chega como o A
-  da Nintendo, que fica à direita) e o vertical dos analógicos invertido. Ele é reconhecido
+  da Nintendo, que fica à direita). Ele é reconhecido
   porque mantém a interface própria (página 0xFF7A), que o Pro Controller original não tem, e
-  só nele A↔B e X↔Y voltam para a posição e o vertical é desinvertido (medido no Nova Lite). No Linux o driver
+  só nele A↔B e X↔Y voltam para a posição (medido no Nova Lite). Os analógicos seguem o Pro
+  Controller: uma primeira medida sugeriu o vertical invertido, mas no jogo isso o deixava ao
+  contrário. No Linux o driver
   `hid-nintendo` do kernel já resolve, e o `arkan-pad` não faz nada.
+- **Home do controle e o jogo na janela do app (macOS).** O macOS trata o controle como de
+  jogo e usa o Home (e o Capture) para gestos do sistema, como a Central de Controle. O app e o
+  runtime pedem, pelo GameController, que esses botões fiquem com o Arkan
+  (`preferredSystemGestureState = Disabled`), refazendo o pedido a cada 2 s para pegar controles
+  conectados depois; só vale com o Arkan na frente. No macOS 26 isso não basta: o sistema só
+  entrega o Home a apps na lista "Home Button Overrides" (Ajustes → Controles de Jogo) ou com o
+  atalho do Home desligado lá, e um app não consegue se pôr nessa lista. Aberto pelo app, o `arkan-run` roda como
+  app acessório (sem ícone na Dock nem no Cmd+Tab) com o título "Arkan", cobrindo a janela do
+  hub, e em tela cheia se o hub estiver (o app confere a janela a cada 400 ms e grava no
+  `window.json`, com `fs`; nem toda mudança gera evento). A tela cheia nativa (Space próprio)
+  não pega num app acessório, então o jogo usa a tela cheia simples e, em foco, sobe acima da
+  barra de menus (nível 25 do NSWindow), voltando ao normal sem foco; voltar ao app enquanto o jogo roda traz o jogo para a frente. O hub entrega o controle
+  à interface por long-poll (`/api/pad?since=N`), que responde no momento do aperto em vez de
+  esperar a próxima consulta. O atraso de segundos no som do menu vinha da música de fundo: com
+  a janela de lado os timers ficam presos, e ao voltar ela agendava todos os compassos perdidos
+  de uma vez no mesmo contexto de áudio. Agora ela recomeça do agora.
+- **Jogos em `.7z`** (`sevenz-rust2`, Rust puro): mesmo tratamento do `.zip`. O 7z costuma ser
+  sólido, então identificar um disco descompacta só o começo da entrada (o SYSTEM.CNF) com uma
+  thread: com várias, o LZMA2 descompacta muito à frente e o começo levava 15 s num disco de
+  PS2 (2 ms com uma). O jogo inteiro é extraído ao abrir, uma vez, para
+  `cache/7z-<chave>/` (2,4 GB em ~17 s), com todas as entradas juntas, como o zip faz com
+  .cue/.bin.
+- **Sons do menu com contexto de áudio próprio**, separado da música (o reverb e as notas da
+  música pesam no processamento), e o aperto do controle é tratado assim que o hub o entrega,
+  sem esperar a próxima pintura da tela (que atrasa com a tela pesada, em tela cheia).
+- **Capa de jogo sem região no nome** ("Jogo.7z"): o libretro-thumbnails só tem "Jogo (USA)
+  (En,Fr,Es)". Sem o nome exato, o hub baixa a lista da pasta pela API do GitHub (duas
+  chamadas, guardada uma semana em `covers/<repo>/<kind>/index.json`) e usa o nome que começa
+  com "<jogo> (", preferindo EUA, mundo, Europa e Japão.

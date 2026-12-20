@@ -7,7 +7,8 @@
 //! segundo e junta com o que o Chrome mostrar.
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -21,10 +22,17 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// Conta as mudanças: a página espera a próxima (`wait`) em vez de perguntar sem parar.
+static SEQ: AtomicU64 = AtomicU64::new(0);
+static CHANGED: Condvar = Condvar::new();
 
+/// Muda o estado e acorda quem está esperando por mudança.
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(State::default))
+    let r = f(g.get_or_insert_with(State::default));
+    SEQ.fetch_add(1, Ordering::SeqCst);
+    CHANGED.notify_all();
+    r
 }
 
 /// Nome do botão como no `controls.json` (o Debug do gilrs), para os que a interface usa.
@@ -140,15 +148,30 @@ fn hat(s: &mut State, v: f32, neg: &'static str, pos: &'static str) {
     }
 }
 
-/// Estado para a página: `{"name", "pressed": [...], "stick": [x, y]}` (y para cima).
-pub fn snapshot() -> serde_json::Value {
-    with(|s| {
-        serde_json::json!({
-            "name": s.name,
-            "pressed": s.pressed.iter().collect::<Vec<_>>(),
-            "stick": [s.stick.0, s.stick.1],
-        })
+fn json(s: &State) -> serde_json::Value {
+    serde_json::json!({
+        "name": s.name,
+        "pressed": s.pressed.iter().collect::<Vec<_>>(),
+        "stick": [s.stick.0, s.stick.1],
+        "seq": SEQ.load(Ordering::SeqCst),
     })
+}
+
+/// Estado para a página: `{"name", "pressed": [...], "stick": [x, y], "seq"}` (y para cima).
+pub fn snapshot() -> serde_json::Value {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    json(g.get_or_insert_with(State::default))
+}
+
+/// Espera o estado mudar depois de `since` (ou o tempo acabar) e devolve o estado. A página
+/// pede de novo logo em seguida: o aperto chega assim que acontece, sem a espera de uma
+/// pergunta a cada tantos milissegundos.
+pub fn wait(since: u64, timeout: Duration) -> serde_json::Value {
+    let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut g, _) = CHANGED
+        .wait_timeout_while(g, timeout, |_| SEQ.load(Ordering::SeqCst) <= since)
+        .unwrap_or_else(|e| e.into_inner());
+    json(g.get_or_insert_with(State::default))
 }
 
 #[cfg(test)]

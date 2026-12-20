@@ -195,16 +195,27 @@ export interface HubPad {
 /** Último estado do controle lido pelo hub, atualizado por `watchHubPad`. */
 export let hubPad: HubPad = { name: null, pressed: [], stick: [0, 0] }
 
-/** Pergunta ao hub pelo controle várias vezes por segundo (menos quando a janela está sem foco). */
-export function watchHubPad() {
+/** Acompanha o controle lido pelo hub. Cada pedido espera a próxima mudança (`since`), então o
+ *  aperto chega à página assim que acontece. Sem foco, espera um pouco entre os pedidos. */
+export function watchHubPad(onChange?: () => void) {
+  let seq = 0
   const tick = async () => {
+    let wait = 0
     try {
-      const r = await fetch('/api/pad', { cache: 'no-store' })
-      if (r.ok) hubPad = await r.json()
+      const q = document.hasFocus() ? `?since=${seq}` : ''
+      const r = await fetch(`/api/pad${q}`, { cache: 'no-store' })
+      if (r.ok) {
+        hubPad = await r.json()
+        seq = (hubPad as HubPad & { seq?: number }).seq ?? 0
+        // trata o aperto já, sem esperar a próxima pintura da tela
+        onChange?.()
+      }
+      if (!document.hasFocus()) wait = 400
     } catch {
       hubPad = { name: null, pressed: [], stick: [0, 0] }
+      wait = 1000
     }
-    setTimeout(tick, document.hasFocus() ? 30 : 400)
+    setTimeout(tick, wait)
   }
   tick()
 }

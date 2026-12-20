@@ -62,6 +62,7 @@ struct Playing {
     id: String,
     title: String,
     started: Instant,
+    pid: u32,
     /// Processo do jogo, para o "Forçar fechar".
     child: Arc<Mutex<Child>>,
 }
@@ -226,7 +227,8 @@ impl Hub {
         serde_json::json!({
             "folders": self.config.folders,
             "games": games,
-            "playing": self.playing.as_ref().map(|p| serde_json::json!({"id": p.id, "title": p.title, "for": p.started.elapsed().as_secs()})),
+            // pid: o app traz a janela do jogo para a frente quando o usuário volta para o Arkan
+            "playing": self.playing.as_ref().map(|p| serde_json::json!({"id": p.id, "title": p.title, "for": p.started.elapsed().as_secs(), "pid": p.pid})),
             "launching": self.launching,
             "core_ready": core_path(&self.data, Console::Snes).exists(),
             "cores": cores,
@@ -582,7 +584,8 @@ fn app_window(data: &Path) -> Option<String> {
     std::env::var_os("ARKAN_APP")?;
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("window.json")).ok()?).ok()?;
     let n = |k: &str| v[k].as_f64();
-    Some(format!("{},{},{},{}", n("x")?, n("y")?, n("w")?, n("h")?))
+    let fs = if v["fs"].as_bool() == Some(true) { ",1" } else { "" };
+    Some(format!("{},{},{},{}{fs}", n("x")?, n("y")?, n("w")?, n("h")?))
 }
 
 fn runtime_bin() -> PathBuf {
@@ -636,8 +639,9 @@ fn launch(hub: &Arc<Mutex<Hub>>, id: &str, resume: bool) -> Result<()> {
         h.launching = false;
         match started {
             Ok(c) => {
+                let pid = c.id();
                 let child = Arc::new(Mutex::new(c));
-                h.playing = Some(Playing { id: game.id.clone(), title: game.title.clone(), started: Instant::now(), child: child.clone() });
+                h.playing = Some(Playing { id: game.id.clone(), title: game.title.clone(), started: Instant::now(), pid, child: child.clone() });
                 h.last_error = None;
                 child
             }
@@ -854,7 +858,10 @@ fn handle(hub: &Arc<Mutex<Hub>>, srv: &Server_, mut req: Request) {
     let state = |hub: &Arc<Mutex<Hub>>| json(lock(hub).state_json(), 200);
     let resp = match (req.method().clone(), path.as_str()) {
         (Method::Get, "/api/state") => state(hub),
-        (Method::Get, "/api/pad") => json(pad::snapshot(), 200),
+        (Method::Get, "/api/pad") => match covers::query_param(&url, "since").and_then(|v| v.parse().ok()) {
+            Some(since) => json(pad::wait(since, Duration::from_secs(2)), 200),
+            None => json(pad::snapshot(), 200),
+        },
         (Method::Get, "/api/suggest") => {
             let added = lock(hub).config.folders.clone();
             json(suggestions(&added), 200)

@@ -40,6 +40,35 @@ pub fn spawn(f: impl FnMut(Event) + Send + 'static) {
     let _ = f;
 }
 
+/// Pede ao macOS que os botões do controle fiquem com o Arkan. Controles que o sistema
+/// reconhece como de jogo (Pro Controller, modo Switch, DualSense, Xbox) têm gestos próprios: o
+/// Home abre a Central de Controle e o Captura tira print. Um app de jogo pode pedir que esses
+/// botões cheguem só a ele enquanto estiver na frente (`preferredSystemGestureState`).
+///
+/// Chamar de tempos em tempos na thread principal (vale para os controles conectados agora;
+/// um controle ligado depois precisa da próxima chamada). Barato: só percorre os botões.
+pub fn claim_system_buttons() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_game_controller::{GCController, GCSystemGestureState};
+        let list = GCController::controllers();
+        if std::env::var_os("ARKAN_PAD_DEBUG").is_some() {
+            eprintln!("[pad] GameController vê {} controle(s)", list.count());
+        }
+        for c in list.iter() {
+            let buttons = c.physicalInputProfile().buttons();
+            for b in buttons.allValues().iter() {
+                if b.preferredSystemGestureState() != GCSystemGestureState::Disabled {
+                    b.setPreferredSystemGestureState(GCSystemGestureState::Disabled);
+                    if std::env::var_os("ARKAN_PAD_DEBUG").is_some() {
+                        eprintln!("[pad] reservado: {}", b.localizedName().map(|n| n.to_string()).unwrap_or_default());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Botões no relatório 0x30: (byte, bit, botão pela posição, como o gilrs nomeia).
 /// No layout da Nintendo o B fica embaixo (South) e o A à direita (East).
 const BUTTONS: [(usize, u8, Button); 17] = [
@@ -154,8 +183,8 @@ struct Decoder {
     buttons: [u8; 3],
     axes: [f32; 4],
     cal: [Cal; 2],
-    /// GameSir no modo Switch: botões pelo nome do Xbox (ver `by_label`) e o vertical dos
-    /// analógicos invertido em relação ao Pro Controller (medido: para cima sai negativo)
+    /// GameSir no modo Switch: botões pelo nome do Xbox (ver `by_label`). Os analógicos seguem
+    /// o Pro Controller (medido no God of War: para cima sai positivo, como no original)
     xbox_labels: bool,
 }
 
@@ -173,11 +202,8 @@ impl Decoder {
         }
         self.buttons.copy_from_slice(&r[3..6]);
         let (l, rr) = sticks(r);
-        let (lx, mut ly) = self.cal[0].apply(l);
-        let (rx, mut ry) = self.cal[1].apply(rr);
-        if self.xbox_labels {
-            (ly, ry) = (-ly, -ry);
-        }
+        let (lx, ly) = self.cal[0].apply(l);
+        let (rx, ry) = self.cal[1].apply(rr);
         for (i, (axis, v)) in [(Axis::LeftStickX, lx), (Axis::LeftStickY, ly), (Axis::RightStickX, rx), (Axis::RightStickY, ry)]
             .into_iter()
             .enumerate()
@@ -376,10 +402,10 @@ mod tests {
         r[3] = 0x08 | 0x01; // A e Y da Nintendo
         d.feed(&r, &mut out);
         assert_eq!(out, vec![Event::Button(Button::North, true), Event::Button(Button::South, true)]);
-        // e o vertical vem invertido: valor cru abaixo do centro é "para cima"
+        // os analógicos não mudam: valor cru acima do centro é "para cima", como no Pro Controller
         out.clear();
         let mut r = IDLE;
-        let y = 0x800u16 - 0x600;
+        let y = 0x800u16 + 0x600;
         r[7] = (r[7] & 0x0F) | ((y & 0x0F) << 4) as u8;
         r[8] = (y >> 4) as u8;
         d.feed(&r, &mut out);

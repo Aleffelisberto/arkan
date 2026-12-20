@@ -36,6 +36,28 @@ pub fn get(data: &Path, repo: &str, kind: &str, name: &str) -> Option<Vec<u8>> {
         return None;
     }
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(20)).build();
+    let mut found = download(&agent, repo, kind, name)?;
+    // Arquivo sem a região no nome ("Jogo.7z"): o repositório só tem "Jogo (USA) (En,Fr,Es)".
+    // Procura na lista de arquivos da pasta um nome que comece igual.
+    if found.is_none() && !name.contains(" (") {
+        if let Some(full) = index(data, &agent, repo, kind).and_then(|names| best_match(&names, name)) {
+            found = download(&agent, repo, kind, &full)?;
+        }
+    }
+    match found {
+        Some(buf) => {
+            let _ = arkan_library::write_atomic(&file, &buf);
+            Some(buf)
+        }
+        None => {
+            let _ = arkan_library::write_atomic(&missing, b"");
+            None
+        }
+    }
+}
+
+/// Baixa a imagem `name`. `Some(None)`: não existe; `None`: sem internet (não marca nada).
+fn download(agent: &ureq::Agent, repo: &str, kind: &str, name: &str) -> Option<Option<Vec<u8>>> {
     // O libretro-thumbnails usa symlinks do git para capas iguais ("(USA) (Rev 2)" aponta
     // para "(USA)"), e o GitHub entrega o texto do link no lugar da imagem: segue o link.
     let mut target = name.to_string();
@@ -47,8 +69,7 @@ pub fn get(data: &Path, repo: &str, kind: &str, name: &str) -> Option<Vec<u8>> {
                 use std::io::Read;
                 resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut buf).ok()?;
                 if is_png(&buf) {
-                    let _ = arkan_library::write_atomic(&file, &buf);
-                    return Some(buf);
+                    return Some(Some(buf));
                 }
                 match symlink_target(&buf) {
                     Some(t) => target = t,
@@ -56,12 +77,53 @@ pub fn get(data: &Path, repo: &str, kind: &str, name: &str) -> Option<Vec<u8>> {
                 }
             }
             Err(ureq::Error::Status(404, _)) => break,
-            // sem internet ou GitHub fora: não marca como inexistente
+            // sem internet ou GitHub fora
             Err(_) => return None,
         }
     }
-    let _ = arkan_library::write_atomic(&missing, b"");
-    None
+    Some(None)
+}
+
+const INDEX_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Nomes (sem ".png") das imagens de uma pasta do repositório. Vem da API do GitHub (duas
+/// chamadas: a raiz e a pasta) e fica guardado uma semana em `covers/<repo>/<kind>/index.json`.
+fn index(data: &Path, agent: &ureq::Agent, repo: &str, kind: &str) -> Option<Vec<String>> {
+    let file = data.join("covers").join(repo).join(kind).join("index.json");
+    let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < INDEX_TTL);
+    if fresh {
+        if let Some(v) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            return Some(v);
+        }
+    }
+    let tree = |sha: &str| -> Option<serde_json::Value> {
+        let url = format!("https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/{sha}");
+        let r = agent.get(&url).set("Accept", "application/vnd.github+json").set("User-Agent", "arkan").call().ok()?;
+        serde_json::from_reader(r.into_reader().take(32 * 1024 * 1024)).ok()
+    };
+    use std::io::Read;
+    let root = tree("master")?;
+    let sha = root["tree"].as_array()?.iter().find(|t| t["path"] == kind)?["sha"].as_str()?.to_string();
+    let dir = tree(&sha)?;
+    let names: Vec<String> = dir["tree"]
+        .as_array()?
+        .iter()
+        .filter_map(|t| t["path"].as_str()?.strip_suffix(".png").map(str::to_string))
+        .collect();
+    let _ = arkan_library::write_atomic(&file, serde_json::to_string(&names).ok()?.as_bytes());
+    Some(names)
+}
+
+/// O nome do repositório para um jogo sem região: os que começam com "<nome> (", na ordem
+/// EUA, mundo, Europa, Japão; entre iguais, o mais curto (o lançamento principal).
+fn best_match(names: &[String], name: &str) -> Option<String> {
+    let prefix = format!("{} (", name.to_lowercase());
+    let rank = |n: &str| ["(usa", "(world", "(europe", "(japan"].iter().position(|r| n[prefix.len() - 1..].starts_with(r)).unwrap_or(9);
+    names
+        .iter()
+        .filter(|n| n.to_lowercase().starts_with(&prefix))
+        .min_by_key(|n| (rank(&n.to_lowercase()), n.len()))
+        .cloned()
 }
 
 fn is_png(b: &[u8]) -> bool {
@@ -142,6 +204,20 @@ mod tests {
         assert_eq!(symlink_target(b"sem extensao"), None);
         assert!(is_png(b"\x89PNG\r\n\x1a\nresto"));
         assert!(!is_png(b"Legend.png"));
+    }
+
+    #[test]
+    fn region_less_name_finds_usa_first() {
+        let names: Vec<String> = [
+            "Prince of Persia - The Sands of Time (Europe) (En,Fr,De,Es,It)",
+            "Prince of Persia - The Sands of Time (Korea) (En,Ko)",
+            "Prince of Persia - The Sands of Time (USA) (En,Fr,Es)",
+            "Prince of Persia - Warrior Within (USA)",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(best_match(&names, "Prince of Persia - The Sands of Time").as_deref(), Some("Prince of Persia - The Sands of Time (USA) (En,Fr,Es)"));
+        assert_eq!(best_match(&names, "Prince of Persia - Warrior"), None);
     }
 
     #[test]

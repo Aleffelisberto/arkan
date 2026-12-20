@@ -8,6 +8,7 @@
 //!   core precisa de um arquivo de verdade no disco.
 
 mod disc;
+mod sevenz;
 pub mod controls;
 pub mod game_settings;
 pub use game_settings::GameSettings;
@@ -24,6 +25,8 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("zip inválido: {0}")]
     Zip(#[from] zip::result::ZipError),
+    #[error("7z inválido: {0}")]
+    SevenZip(String),
     #[error("nenhum jogo compatível dentro de {0}")]
     EmptyArchive(PathBuf),
 }
@@ -203,6 +206,9 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
     if !std::fs::metadata(path)?.is_file() {
         return Ok(None);
     }
+    if ext == "7z" {
+        return sevenz::identify(path);
+    }
     if ext == "zip" {
         let mut z = zip::ZipArchive::new(File::open(path)?)?;
         for i in 0..z.len() {
@@ -376,6 +382,9 @@ pub fn thumbnail_name(name: &str) -> String {
 /// A pasta no cache leva o CRC32 do conteúdo: dois zips com um arquivo de mesmo nome e
 /// tamanho (uma tradução ao lado do original) não podem abrir um o jogo do outro.
 pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
+    if ext_of(path) == "7z" {
+        return sevenz::materialize(path, cache_dir);
+    }
     if ext_of(path) != "zip" {
         return Ok(path.to_path_buf());
     }
@@ -634,6 +643,27 @@ mod tests {
         write_zip(&zp, &[("Velho (USA).iso", &iso1)]);
         let g = identify(&zp).unwrap().unwrap();
         assert_eq!((g.console, g.id), (Console::Ps1, format!("{:08x}", crc32fast::hash(&iso1))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ps2_iso_in_7z() {
+        let dir = test_dir("ps2-7z");
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let iso = disc::tests::iso("BOOT2 = cdrom0:\\SLUS_207.43;1\n", 2048, 0);
+        std::fs::write(src.join("Prince of Persia (USA).iso"), &iso).unwrap();
+        std::fs::write(src.join("readme.html"), b"<p>oi</p>").unwrap();
+        let sz = dir.join("Prince of Persia (USA).7z");
+        sevenz_rust2::compress_to_path(&src, &sz).unwrap();
+        let g = identify(&sz).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str()), (Console::Ps2, "SLUS-20743"));
+        assert_eq!(g.inner.as_deref(), Some("Prince of Persia (USA).iso"));
+        // extrai uma vez para o cache e devolve o .iso; na segunda reaproveita
+        let cache = dir.join("cache");
+        let out = materialize(&sz, &cache).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), iso);
+        assert_eq!(materialize(&sz, &cache).unwrap(), out);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

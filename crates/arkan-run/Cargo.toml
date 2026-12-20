@@ -30,3 +30,5 @@ fontdue = "0.9"
 # o pedido direto pela interface HID deles (src/rumble.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 hidapi = { version = "2", default-features = false, features = ["macos-shared-device"] }
+# tela cheia aberta pelo app: a janela sobe acima da barra de menus (nível do NSWindow)
+objc2 = "0.5"

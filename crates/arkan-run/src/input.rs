@@ -341,6 +341,9 @@ impl Input {
     #[cfg(feature = "gamepad")]
     fn pad_axis(&mut self, a: gilrs::Axis, v: f32) {
         use gilrs::Axis;
+        if debug() && v.abs() > 0.5 {
+            eprintln!("[pad] eixo {a:?} {v:.2}");
+        }
         match a {
             Axis::RightStickX => self.axes[2] = v,
             Axis::RightStickY => self.axes[3] = v,
@@ -392,6 +395,9 @@ impl Input {
     #[cfg(feature = "gamepad")]
     fn pad_button(&mut self, b: gilrs::Button, on: bool, select_held: bool, start_held: bool) {
         use gilrs::Button;
+        if debug() && on {
+            eprintln!("[pad] botão {b:?}");
+        }
         if on {
             // Start + Select pelos botões físicos, seja qual for o mapeamento
             match b {
@@ -486,4 +492,11 @@ mod tests {
         // de cima direto para baixo: solta um e aperta o outro
         assert_eq!(hat_changes(1, -1, D, U), vec![(U, false), (D, true)]);
     }
+}
+
+/// `ARKAN_PAD_DEBUG`: mostra no log o que chega do controle.
+#[cfg(feature = "gamepad")]
+fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("ARKAN_PAD_DEBUG").is_some())
 }

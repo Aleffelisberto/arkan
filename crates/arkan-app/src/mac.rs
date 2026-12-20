@@ -17,8 +17,10 @@ fn port() -> u16 {
 
 #[derive(Debug)]
 enum UserEvent {
-    /// Um jogo abriu (true) ou fechou (false).
-    Playing(bool),
+    /// Um jogo abriu (com o pid do processo dele) ou fechou (None).
+    Playing(Option<i32>),
+    /// Periódico: botões do controle e janela do jogo na frente.
+    Tick,
     Menu(muda::MenuId),
 }
 
@@ -101,7 +103,8 @@ fn stop_hub(child: &mut Child) {
 
 /// Posição e tamanho da área de conteúdo (sem a barra de título), em pontos. É o que o jogo usa
 /// para cobrir exatamente o hub, e o que o tao e o winit esperam em `with_position`.
-fn save_geometry(data: &Path, w: &Window) {
+/// Grava só se mudou (`last` guarda o último conteúdo gravado).
+fn save_geometry(data: &Path, w: &Window, last: &mut String) {
     if w.is_minimized() || !w.is_visible() {
         return;
     }
@@ -109,8 +112,13 @@ fn save_geometry(data: &Path, w: &Window) {
     let (Ok(inner), size) = (w.inner_position(), w.inner_size()) else { return };
     let inner: LogicalPosition<f64> = inner.to_logical(s);
     let size: LogicalSize<f64> = size.to_logical(s);
-    let v = serde_json::json!({"x": inner.x, "y": inner.y, "w": size.width, "h": size.height});
-    let _ = std::fs::write(data.join("window.json"), v.to_string());
+    // tela cheia: o jogo também abre em tela cheia, no mesmo monitor
+    let fs = w.fullscreen().is_some();
+    let v = serde_json::json!({"x": inner.x, "y": inner.y, "w": size.width, "h": size.height, "fs": fs}).to_string();
+    if *last != v {
+        let _ = std::fs::write(data.join("window.json"), &v);
+        *last = v;
+    }
 }
 
 /// Última posição e tamanho, para abrir onde estava.
@@ -125,11 +133,13 @@ fn load_geometry(data: &Path) -> Option<(LogicalPosition<f64>, LogicalSize<f64>)
 fn watch_playing(proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         let a = agent();
-        let mut last = false;
+        let mut last: Option<i32> = None;
         loop {
             if let Ok(r) = a.get(&api("/api/state")).call() {
                 if let Ok(v) = r.into_string().map(|b| serde_json::from_str::<serde_json::Value>(&b)).unwrap_or(Ok(serde_json::Value::Null)) {
-                    let playing = !v["playing"].is_null();
+                    let p = &v["playing"];
+                    // pid 0 se o hub for antigo e não mandar: ainda conta como "jogando"
+                    let playing = (!p.is_null()).then(|| p["pid"].as_i64().unwrap_or(0) as i32);
                     if playing != last {
                         last = playing;
                         if proxy.send_event(UserEvent::Playing(playing)).is_err() {
@@ -138,9 +148,26 @@ fn watch_playing(proxy: EventLoopProxy<UserEvent>) {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(400));
+            if proxy.send_event(UserEvent::Tick).is_err() {
+                return;
+            }
+            // jogando, mais rápido: voltar ao Arkan pelo Dock ou Cmd+Tab traz o jogo logo
+            std::thread::sleep(Duration::from_millis(if last.is_some() { 150 } else { 400 }));
         }
     });
+}
+
+/// O Arkan está ativo (o usuário voltou para ele pelo Dock ou pelo Cmd+Tab).
+fn app_active() -> bool {
+    objc2_app_kit::NSRunningApplication::currentApplication().isActive()
+}
+
+/// Traz a janela do jogo (outro processo) para a frente.
+fn activate(pid: i32) {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+    }
 }
 
 fn alert(msg: &str) {
@@ -248,29 +275,52 @@ pub fn main() {
             std::process::exit(1);
         }
     };
-    save_geometry(&data, &window);
+    let mut geom = String::new();
+    save_geometry(&data, &window, &mut geom);
     watch_playing(proxy);
 
     let (quit_id, reload_id) = (quit.id().clone(), reload.id().clone());
     let mut playing = false;
+    let mut game_pid: Option<i32> = None;
+    let mut next_claim = Instant::now();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let mut exit = false;
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => exit = true,
             Event::WindowEvent { event: WindowEvent::Moved(_) | WindowEvent::Resized(_), .. } if !playing => {
-                save_geometry(&data, &window)
+                save_geometry(&data, &window, &mut geom)
             }
             // o jogo abriu por cima e ficou com o foco: a janela do app sai da frente
             Event::WindowEvent { event: WindowEvent::Focused(false), .. } if playing => window.set_visible(false),
-            Event::UserEvent(UserEvent::Playing(p)) => {
+            Event::UserEvent(UserEvent::Playing(pid)) => {
+                let p = pid.is_some();
                 playing = p;
+                game_pid = pid.filter(|&n| n > 0);
                 if p && !window.is_focused() {
                     // o jogo já pegou o foco antes do aviso chegar
                     window.set_visible(false);
                 } else if !p {
                     window.set_visible(true);
                     window.set_focus();
+                }
+            }
+            Event::UserEvent(UserEvent::Tick) => {
+                // nem toda mudança de janela gera evento (tela cheia, monitor trocado, Spaces):
+                // conferida sempre, o jogo abre do jeito que o hub está agora
+                if !playing {
+                    save_geometry(&data, &window, &mut geom);
+                }
+                // o Home do controle fica com o Arkan, não abre a Central de Controle
+                if Instant::now() >= next_claim {
+                    next_claim = Instant::now() + Duration::from_secs(2);
+                    arkan_pad::claim_system_buttons();
+                }
+                // jogando, a janela do app está escondida: quem volta para o Arkan quer o jogo
+                if let Some(pid) = game_pid {
+                    if !window.is_visible() && app_active() {
+                        activate(pid);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::Menu(id)) if id == quit_id => exit = true,
@@ -280,7 +330,7 @@ pub fn main() {
             _ => {}
         }
         if exit {
-            save_geometry(&data, &window);
+            save_geometry(&data, &window, &mut geom);
             if let Some(h) = hub.as_mut() {
                 stop_hub(h);
             }
