@@ -6,8 +6,9 @@
   import Controls from './lib/Controls.svelte'
   import { snd, sfxOn, setSfx, unlockAudio } from './lib/sound'
   import { startMusic, stopMusic, musicOn, setMusic } from './lib/music'
+  import { recommend, currentScreen, aspectLabel, isWide, linesLabel, type Rec, type Screen as RecScreen } from './lib/recommend'
 
-  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach'
+  type Scr = 'home' | 'lib' | 'add' | 'set' | 'ach' | 'setup'
   const CONS = ['Todos', 'SNES', 'PS1', 'PS2', 'N64', 'GBA'] as const
   type Con = (typeof CONS)[number]
   type Item = { kind: 'game'; g: Game } | { kind: 'add' } | { kind: 'all' }
@@ -228,7 +229,39 @@
     }
     if (stack.length < 2) return snd('bump')
     snd('back')
+    // sair da recomendação sem aplicar também conta: não pergunta de novo
+    if (top === 'setup') void api.setupDone().catch(() => {})
     stack = stack.slice(0, -1)
+    refocus()
+  }
+
+  // ---------------------------------------------------------------- recomendação de tela
+  let rec = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1 })
+  let recBase = $state<Rec>({ widescreen: true, ps1: 1, n64: 1, ps2: 1 })
+  let recScreen = $state<RecScreen>({ width: 0, height: 0 })
+  function openSetup(first = false) {
+    recScreen = currentScreen()
+    recBase = recommend(recScreen, st?.setup?.chip ?? '')
+    rec = { ...recBase }
+    if (first) {
+      stack = [...stack, 'setup']
+      setTimeout(refocus, 60)
+    } else push('setup')
+  }
+  const recSteps = (c: 'PS1' | 'N64' | 'PS2') => st?.resolution_steps?.[c] ?? [1]
+  function recCycle(c: 'PS1' | 'N64' | 'PS2') {
+    snd('move')
+    const k = c === 'PS1' ? 'ps1' : c === 'N64' ? 'n64' : 'ps2'
+    const steps = recSteps(c)
+    rec = { ...rec, [k]: steps.find((s) => s > rec[k]) ?? steps[0] }
+  }
+  async function applySetup() {
+    snd('ok')
+    const ok = await act(() => api.setVideo({ widescreen: rec.widescreen, ps1_resolution: rec.ps1, n64_resolution: rec.n64, ps2_resolution: rec.ps2 }))
+    if (!ok) return
+    await act(() => api.setupDone(), true)
+    stack = stack.filter((s) => s !== 'setup')
+    say('Vídeo ajustado para a sua tela')
     refocus()
   }
 
@@ -383,9 +416,11 @@
   function nextFilter(list: Filter2d[], cur: Filter2d | undefined) {
     return list[(list.indexOf(cur ?? 'smooth') + 1) % list.length]
   }
+  // widescreen do jogo: o geral (ajustes de vídeo) até o jogo ter o seu
+  const wideOn = (g: Game) => g.settings.widescreen ?? st?.video.widescreen ?? false
   async function toggleWide(g: Game) {
     snd('ok')
-    await act(() => api.setGame(g.id, { widescreen: g.settings.widescreen ? null : true }))
+    await act(() => api.setGame(g.id, { widescreen: !wideOn(g) }))
   }
 
   async function setSync(path: string | null) {
@@ -682,6 +717,8 @@
       } else if (h === 'conquistas') openAch()
       refocus()
       poll()
+      // primeira abertura: recomenda widescreen e resoluções para esta tela
+      if (st?.setup?.show) openSetup(true)
     })
     padLoop()
     watchHubPad(() => padStep(performance.now()))
@@ -850,7 +887,7 @@
               {#if selGame.console === 'PS2'}
                 <button class="chk set" data-f onclick={() => toggleWide(selGame!)}>
                   <span>Widescreen 16:9</span>
-                  <span class:ok={!!selGame.settings.widescreen}>{selGame.settings.widescreen ? 'ligado' : 'desligado'}</span>
+                  <span class:ok={wideOn(selGame)}>{wideOn(selGame) ? 'ligado' : 'desligado'}</span>
                 </button>
               {/if}
               {#if !resSteps(selGame.console).length}
@@ -1033,6 +1070,33 @@
     </section>
 
     <!-- ======================================================= AJUSTES -->
+    <section class="scr" class:on={top === 'setup'} id="s-setup">
+      <div class="shade" style="background:radial-gradient(ellipse at 50% 0%,#1a1a22,#000 70%)"></div>
+      <div class="aw">
+        <h1>Ajustar para a sua tela</h1>
+        <p class="lead">
+          Tela de <b>{recScreen.width} × {recScreen.height}</b> ({aspectLabel(recScreen)}){st?.setup?.chip ? ` e ${st.setup.chip}` : ''}.
+          Estas são as configurações que recomendamos; aperte uma linha para trocar. Tudo continua nos ajustes de vídeo.
+        </p>
+        <button class="opt" data-f onclick={() => { snd('move'); rec = { ...rec, widescreen: !rec.widescreen } }}>
+          <div><b>Widescreen nos jogos de PS2</b>{isWide(recScreen) ? 'sua tela é larga: os jogos com patch ocupam a largura toda (16:9)' : 'sua tela é mais quadrada: o 4:3 original preenche melhor'}{rec.widescreen === recBase.widescreen ? ' · recomendado' : ''}</div>
+          <span class="tg" class:on={rec.widescreen}></span>
+        </button>
+        {#each [['PS1', 'ps1', 'polígonos sem tremer acima da nativa · leve'], ['N64', 'n64', '2× roda liso; 4× pede uma GPU forte'], ['PS2', 'ps2', '2× roda liso; 4× pede uma GPU forte']] as [c, k, note] (c)}
+          {@const v = rec[k as 'ps1' | 'n64' | 'ps2']}
+          <button class="opt" data-f onclick={() => recCycle(c as 'PS1' | 'N64' | 'PS2')}>
+            <div><b>Resolução do {c}</b>{note}{v === recBase[k as 'ps1' | 'n64' | 'ps2'] ? ' · recomendado' : ''}</div>
+            <span class="val">{v === 1 ? 'nativa' : `${v}× · ${linesLabel(c as 'PS1' | 'N64' | 'PS2', v)}`}</span>
+          </button>
+        {/each}
+        <div class="btns">
+          <!-- Aplicar ocupa a largura: descendo das opções com o controle, o foco cai nele -->
+          <button class="btn p" style="flex:1;justify-content:center" data-f onclick={applySetup}>Aplicar</button>
+          <button class="btn" data-f onclick={back}>Agora não</button>
+        </div>
+      </div>
+    </section>
+
     <section class="scr" class:on={top === 'set'} class:under={top === 'add' && stack.includes('set')} id="s-set">
       <div class="shade" style="background:radial-gradient(ellipse at 20% 0%,#1a1a22,#000 70%)"></div>
       <div class="swrap">
@@ -1109,6 +1173,12 @@
             <button class="opt" data-f onclick={() => setVideo({ ps2_resolution: nextGeneral('PS2') })}>
               <div><b>Resolução do PS2</b>desenha os jogos de PS2 em mais pixels pela GPU · 2× costuma rodar liso; 4× pede uma GPU forte</div>
               <span class="val">{resLabel(resGeneral('PS2'))}</span>
+            </button>
+            <button class="opt" data-f onclick={() => setVideo({ widescreen: !st?.video.widescreen })}>
+              <div><b>Widescreen nos jogos de PS2</b>16:9 nos jogos que têm o patch, ocupando a largura da TV · cada jogo também pode ter o seu (no card ou no menu dele)</div><span class="tg" class:on={st?.video.widescreen}></span>
+            </button>
+            <button class="opt" data-f onclick={() => openSetup()}>
+              <div><b>Recomendar para esta tela</b>olha a tela e o computador e sugere widescreen e resoluções; você escolhe antes de aplicar</div><span class="val">abrir</span>
             </button>
             <p class="snote">Scanlines e tela cheia também mudam pelo menu do jogo (Esc), e o que você mudar lá fica salvo aqui. A resolução vale a partir do próximo jogo aberto; cada jogo também pode ter a sua (no card do jogo ou no menu dele).</p>
           {:else if cat === 'Sincronização'}
