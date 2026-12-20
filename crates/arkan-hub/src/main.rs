@@ -87,6 +87,9 @@ struct Hub {
     config: Config,
     stats: HashMap<String, Stat>,
     games: Vec<Game>,
+    /// Primeira busca nas pastas ainda rodando: a interface mostra "procurando" em vez de
+    /// "biblioteca vazia".
+    scanning: bool,
     playing: Option<Playing>,
     /// Um jogo está sendo aberto (download do emulador, extração): bloqueia outro launch.
     launching: bool,
@@ -127,19 +130,22 @@ impl Hub {
     fn load(data: PathBuf) -> Self {
         let config: Config = read_json(&data.join("config.json")).unwrap_or_default();
         let stats = read_json(&data.join("stats.json")).unwrap_or_default();
-        let (games, skipped) = arkan_library::scan_report(&config.folders);
-        import_bios(&data, &config.folders);
+        // A busca nas pastas fica para depois de o servidor subir (`main`): ler a pasta
+        // Downloads, por exemplo, faz o macOS perguntar se pode, e a abertura não pode ficar
+        // presa esperando essa resposta.
+        let scanning = !config.folders.is_empty();
         Hub {
             data,
             config,
             stats,
-            games,
+            games: Vec::new(),
+            scanning,
             playing: None,
             launching: false,
             last_error: None,
             error_seq: 0,
             added: (0, vec![]),
-            skipped,
+            skipped: Vec::new(),
             skipped_new: (0, vec![]),
             sync: SyncStatus::default(),
         }
@@ -268,6 +274,7 @@ impl Hub {
             // jogos por pasta, para a tela "Adicionar jogos" mostrar o que cada uma trouxe
             "folder_games": self.config.folders.iter().map(|f| self.games.iter().filter(|g| g.path.starts_with(f)).count()).collect::<Vec<_>>(),
             "games": games,
+            "scanning": self.scanning,
             // pid: o app traz a janela do jogo para a frente quando o usuário volta para o Arkan
             "playing": self.playing.as_ref().map(|p| serde_json::json!({"id": p.id, "title": p.title, "for": p.started.elapsed().as_secs(), "pid": p.pid})),
             "launching": self.launching,
@@ -1565,6 +1572,8 @@ fn main() -> Result<()> {
     std::thread::spawn({
         let hub = hub.clone();
         move || {
+            rescan(&hub);
+            lock(&hub).scanning = false;
             sync_now(&hub);
             watch_folders(hub)
         }

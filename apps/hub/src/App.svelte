@@ -1238,6 +1238,10 @@
             Tem mais jogos guardados no computador? Escolha a pasta onde eles estão e o Arkan encontra cada um sozinho, coloca as capas e
             deixa tudo pronto para jogar, guardando seu tempo de jogo e onde você parou.
           </p>
+        {:else if st?.scanning}
+          <!-- a primeira busca roda depois de a tela abrir: vazio aqui ainda não é "sem jogos" -->
+          <div class="gtitle"><h1>Procurando seus jogos</h1></div>
+          <p class="lead2">O Arkan está olhando as suas pastas. Os jogos aparecem aqui em instantes.</p>
         {:else}
           <div class="gtitle"><h1>Vamos montar sua biblioteca</h1></div>
           <p class="lead2">
@@ -1245,9 +1249,11 @@
             <b>Game Boy Advance</b>. O Arkan encontra cada um, coloca as capas e guarda seu tempo de jogo e onde você parou.
           </p>
         {/if}
+        {#if !(st?.scanning && !games.length && !emptyCon)}
         <button class="btn p cta" data-f onclick={() => push('add')}>
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{emptyCon ? `Adicionar jogos de ${THEME[emptyCon].name}` : 'Escolher pasta de jogos'}
         </button>
+        {/if}
       {:else if sel?.kind === 'all'}
         <div class="gtitle"><h1>Ver a biblioteca inteira</h1></div>
       {/if}

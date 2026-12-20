@@ -96,8 +96,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# assinatura local (ad-hoc): o macOS em Apple Silicon não roda binário sem assinatura
-codesign --force --deep --sign - "$APP" >/dev/null
+# assinatura local (ad-hoc): o macOS em Apple Silicon não roda binário sem assinatura. Pelo
+# nome do app, para as permissões dadas valerem nas próximas versões (scripts/macos-sign.sh).
+"$ROOT/scripts/macos-sign.sh" "$APP"
 echo "pronto: $APP"
 
 if [ "$DMG" = 1 ]; then

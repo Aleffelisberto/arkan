@@ -123,6 +123,8 @@ export interface State {
   skipped_new: { seq: number; files: string[] }
   /** ⌂ três vezes abre o Arkan fechado; ready: a instalação trouxe o arkan-watch */
   pad_launch: { on: boolean; ready: boolean }
+  /** primeira busca nas pastas ainda rodando (a biblioteca vazia ainda não quer dizer nada) */
+  scanning: boolean
   ps1_bios: string | null
   ps2_bios: string | null
   /** o PS2 renderiza com Vulkan; no macOS depende do MoltenVK ao lado do runtime */
