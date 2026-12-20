@@ -31,6 +31,10 @@
 > para eles chegam depois. Achou um bug?
 > [Conte numa issue](https://github.com/Aleffelisberto/arkan/issues/new/choose).
 
+<p align="center">
+  <img src="docs/imagens/navegando.webp" width="880" alt="Navegando pela biblioteca do Arkan com o teclado: os jogos passam um a um e as abas trocam de console">
+</p>
+
 ## O que é isso?
 
 O Arkan é um hub de emuladores que tenta parecer o menu de um console moderno, e não uma
@@ -42,6 +46,25 @@ mGBA) e já vem com os ajustes que a gente descobriu no caminho, para você não
 fórum nenhum.
 
 > O Arkan não vem com jogos e não baixa jogos comerciais. Use os seus.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/imagens/inicio.jpg" alt="Tela inicial com os jogos em fila, separados por console"></td>
+    <td width="50%"><img src="docs/imagens/menu-do-jogo.jpg" alt="Menu do Arkan aberto por cima de um jogo de GBA: salvar, carregar, volume e filtros"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>A biblioteca: escolha o console e o jogo pelo controle</sub></td>
+    <td align="center"><sub>Durante o jogo, o botão central abre o menu do Arkan</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/imagens/descobrir.jpg" alt="Tela Descobrir com a curiosidade do dia e jogos livres para baixar"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Descobrir: jogos feitos por fãs, de graça, que entram na biblioteca com um botão</sub></td>
+  </tr>
+</table>
+
+<sub>As imagens usam só jogos livres do Descobrir (Anguna, Skyland, Styx…).</sub>
 
 ## O que ele faz
 
