@@ -28,6 +28,8 @@ pub enum Action {
     Rumble,
     /// volume só do jogo (◀ ▶ ou A)
     Volume,
+    /// volume do computador, o da barra do sistema (◀ ▶ ou A)
+    SysVolume,
     /// PS2: troca a resolução interna (reabre o jogo no mesmo ponto)
     Resolution,
     /// PS2: liga/desliga o patch de widescreen (reabre o jogo no mesmo ponto)

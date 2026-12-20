@@ -119,7 +119,43 @@
     if (st?.playing || browsing) return
     snd('ok')
     qmenu = 'main'
+    void loadSysVol()
     setTimeout(refocus, 30)
+  }
+
+  // volume do computador (o da barra do sistema), para mexer na música sem levantar.
+  // undefined: ainda não leu; null: o sistema não deixa mudar (o controle some)
+  let sysVol = $state<number | null | undefined>(undefined)
+  let sysBusy = false
+  let sysWant: number | null = null
+  async function loadSysVol() {
+    try {
+      sysVol = (await api.sysVolume()).pct
+    } catch {
+      sysVol = null
+    }
+  }
+  /** Passos de 5 em 5, como no menu do jogo; um pedido de cada vez, sempre o mais recente. */
+  async function stepSysVol(up: boolean) {
+    if (sysVol == null) return
+    const v = Math.max(0, Math.min(100, up ? Math.floor(sysVol / 5 + 1) * 5 : Math.ceil(sysVol / 5) * 5 - 5))
+    if (v === sysVol) return
+    snd('move')
+    sysVol = v
+    sysWant = v
+    if (sysBusy) return
+    sysBusy = true
+    try {
+      while (sysWant !== null) {
+        const w: number = sysWant
+        sysWant = null
+        await api.setSysVolume(w)
+      }
+    } catch (e) {
+      say((e as Error).message, true)
+    } finally {
+      sysBusy = false
+    }
   }
   function closeQ() {
     snd('back')
@@ -177,6 +213,9 @@
     snd('move')
     void setVideo({ game_volume: v })
   }
+  $effect(() => {
+    if (cat === 'Som' && top === 'set') void loadSysVol()
+  })
   const CATS = ['Biblioteca', 'Sistema', 'Sincronização', 'Vídeo', 'Som', 'RetroAchievements', 'Controles', 'Sobre'] as const
   type Cat = (typeof CATS)[number]
   let cat = $state<Cat>('Biblioteca')
@@ -1019,6 +1058,14 @@
   </div>
 {/snippet}
 
+{#snippet sysVolCtl()}
+  <span class="volc">
+    <button class="vb" data-f aria-label="Diminuir o volume do computador" class:dim={(sysVol ?? 0) <= 0} onclick={() => stepSysVol(false)}>−</button>
+    <span class="val">{sysVol === 0 ? 'mudo' : `${sysVol}%`}</span>
+    <button class="vb" data-f aria-label="Aumentar o volume do computador" class:dim={(sysVol ?? 0) >= 100} onclick={() => stepSysVol(true)}>+</button>
+  </span>
+{/snippet}
+
 {#snippet hintbar()}
   <div class="hints">
     {#each hints as h (h.t)}
@@ -1538,6 +1585,11 @@
             <button class="opt" data-f onclick={() => setVideo({ hub_fullscreen: !st?.video.hub_fullscreen })}>
               <div><b>Abrir o Arkan em tela cheia</b>como um console: sem as barras do computador · Select + Y entra e sai a qualquer hora</div><span class="tg" class:on={st?.video.hub_fullscreen}></span>
             </button>
+            {#if st?.pad_launch.ready}
+              <button class="opt" data-f onclick={() => { snd('ok'); void act(() => api.setPadLaunch(!st?.pad_launch.on)) }}>
+                <div><b>Ligar pelo controle</b>com o Arkan fechado, aperte ⌂ três vezes seguidas e ele abre · fica um programa pequeno ouvindo o controle desde que o computador liga</div><span class="tg" class:on={st?.pad_launch.on}></span>
+              </button>
+            {/if}
             <button class="opt" data-f onclick={() => setVideo({ boot_intro: !st?.video.boot_intro })}>
               <div><b>Abertura ao ligar</b>o logo do Arkan com um som curto · qualquer botão pula</div><span class="tg" class:on={st?.video.boot_intro}></span>
             </button>
@@ -1636,6 +1688,12 @@
                 <button class="vb" data-f aria-label="Aumentar o volume" class:dim={(st?.video.game_volume ?? 100) >= 100} onclick={() => stepVolume(10)}>+</button>
               </span>
             </div>
+            {#if sysVol != null}
+              <div class="opt vol">
+                <div><b>Volume do computador</b>o mesmo da barra do sistema: muda também a música de outros programas · também no menu rápido e no menu do jogo</div>
+                {@render sysVolCtl()}
+              </div>
+            {/if}
           {:else if cat === 'RetroAchievements'}
             <h2>RetroAchievements</h2>
             {#if st?.ra}
@@ -1709,6 +1767,9 @@
         {#if qmenu === 'main'}
           <button class="qi" data-f onclick={closeQ}>Voltar ao Arkan</button>
           <button class="qi" data-f onclick={() => { toggleFullscreen(); }}>Tela cheia<span>Select + Y</span></button>
+          {#if sysVol != null}
+            <div class="qi qvol">Volume{@render sysVolCtl()}</div>
+          {/if}
           <button class="qi" data-f onclick={() => { snd('ok'); qmenu = 'keys'; setTimeout(refocus, 30) }}>Atalhos do controle<span>›</span></button>
           <button class="qi" data-f onclick={() => { qmenu = null; push('set') }}>Ajustes<span>›</span></button>
           <div class="qsep"></div>

@@ -178,6 +178,7 @@ dependencies = [
  "sevenz-rust2",
  "thiserror 1.0.69",
  "toml",
+ "windows 0.62.2",
  "zip",
 ]
 
@@ -220,6 +221,17 @@ dependencies = [
  "pollster",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "arkan-watch"
+version = "0.1.0"
+dependencies = [
+ "arkan-pad",
+ "gilrs",
+ "pico-args",
+ "serde_json",
+ "windows 0.62.2",
 ]
 
 [[package]]

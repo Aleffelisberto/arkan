@@ -1,0 +1,21 @@
+[package]
+name = "arkan-watch"
+description = "Fica ouvindo o controle com o Arkan fechado: ⌂ três vezes abre o Arkan."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pico-args = "0.5"
+serde_json = "1"
+
+# macOS e Linux: o gilrs lê o controle mesmo sem janela (e o arkan-pad, o Pro Controller no Mac)
+[target.'cfg(not(windows))'.dependencies]
+gilrs = "0.11"
+arkan-pad = { path = "../arkan-pad" }
+
+# Windows: o gilrs de lá (Windows Gaming Input) só entrega o controle a quem tem janela em
+# foco; o XInput entrega sempre, inclusive o botão central (pela função "Ex" sem nome).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_LibraryLoader", "Win32_Foundation"] }

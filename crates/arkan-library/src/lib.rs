@@ -7,6 +7,7 @@
 //! - [`materialize`] extrai o jogo de um `.zip` para a pasta de cache quando o
 //!   core precisa de um arquivo de verdade no disco.
 
+pub mod autostart;
 pub mod battery;
 pub mod compat;
 mod disc;
@@ -15,6 +16,7 @@ mod sniff;
 pub use sniff::Skipped;
 pub mod controls;
 pub mod game_settings;
+pub mod sysvol;
 pub use game_settings::GameSettings;
 
 use serde::{Deserialize, Serialize};

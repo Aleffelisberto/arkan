@@ -305,6 +305,8 @@ svg{display:block}
 .qi:focus span{color:rgba(0,0,0,.55)}
 .qi.off{color:#ff8a8a}
 .qi.off:focus{background:#ff8a8a;color:#000}
+.qvol{cursor:default}
+.qvol .volc .val{font-size:14px;color:var(--fg)}
 .qsep{height:1px;background:var(--line);margin:10px 14px}
 .qkeys{overflow-y:auto;scrollbar-width:none;margin:0 10px 12px}
 .qkeys h3{font:500 11px Figtree;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:6px 0 10px}

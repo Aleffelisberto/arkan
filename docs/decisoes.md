@@ -474,3 +474,21 @@ quê (`sniff.rs`, `examine`, `scan_report`).
   pela metade), `.cue` sem a faixa ao lado, e console que o Arkan não tem (pela extensão ou
   pelo conteúdo). Arquivo comum que não é jogo (foto, pdf, firmware) não aparece na lista.
 - As faixas citadas por um `.cue` não são examinadas como jogos soltos.
+
+## Do sofá: volume do computador e ligar pelo controle
+
+- **Volume do computador** (`arkan_library::sysvol`): o mesmo da barra do sistema, para
+  aumentar a música de outro programa sem levantar. Fica no menu do jogo (◀ ▶ ou A), no menu
+  rápido do hub e em Ajustes › Som, de 5 em 5. macOS pelo `osascript`; Windows pelo
+  `IAudioEndpointVolume` da saída padrão; Linux pelo `wpctl`, `pactl` ou `amixer`, o primeiro
+  que existir. Onde nenhum funciona, o item some. Mudar sai numa thread que aplica só o último
+  pedido (o `osascript` leva ~0,2 s); o menu do jogo lê o valor ao abrir, também numa thread.
+- **Ligar pelo controle** (`crates/arkan-watch`, opção em Ajustes › Sistema, desligada de
+  início): um programa pequeno, separado do hub, que abre junto com o sistema e ouve o
+  controle; ⌂ três vezes em 1,5 s abre o Arkan. Separado porque o hub só existe com o Arkan
+  aberto. Registro: LaunchAgent no macOS, `~/.config/autostart` no Linux, chave `Run` no
+  Windows (`arkan_library::autostart`). Com o hub respondendo na porta, não faz nada (o ⌂ é
+  do Arkan). Um só por vez (segura a porta local 47878) e sai sozinho quando a opção é
+  desligada. No Windows lê pelo XInput (`XInputGetStateEx`, que traz o botão central): o
+  gilrs de lá só recebe o controle com janela em foco. Por isso, no Windows, só controles do
+  tipo Xbox; o botão central também pode estar com a Xbox Game Bar.
