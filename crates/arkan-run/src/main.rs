@@ -70,6 +70,9 @@ struct Args {
 /// Aberto pelo app no macOS, o jogo é um app acessório (sem Dock), e a tela cheia nativa (um
 /// Space próprio) não funciona para ele: fica só maximizado. Lá usamos a tela cheia "simples",
 /// que cobre o monitor inteiro (barra de menus e Dock somem) sem trocar de Space.
+/// Tempo com o mouse parado até o cursor sumir, em tela cheia.
+const CURSOR_IDLE: Duration = Duration::from_secs(2);
+
 fn simple_fs(from_app: bool) -> bool {
     cfg!(target_os = "macos") && from_app
 }
@@ -595,6 +598,9 @@ struct App {
     next_claim: Instant,
     /// Cmd segurado (para o Cmd+Q).
     cmd_held: bool,
+    /// Em tela cheia o cursor some depois de um tempo parado e volta ao mexer o mouse.
+    cursor_hidden: bool,
+    cursor_moved: Instant,
     /// Carregar o estado de "continuar" assim que o jogo puder.
     pending_resume: bool,
 }
@@ -674,6 +680,8 @@ impl App {
             rumble: rumble::Rumble::new(),
             next_claim: Instant::now(),
             cmd_held: false,
+            cursor_hidden: false,
+            cursor_moved: Instant::now(),
             pending_resume: false,
             toasts: Default::default(),
             cheevos: None,
@@ -1065,6 +1073,15 @@ impl App {
         eprintln!("{msg}: reabrindo o jogo no mesmo ponto");
         self.restart = true;
         self.quit(el);
+    }
+
+    fn set_cursor_hidden(&mut self, hide: bool) {
+        if hide != self.cursor_hidden {
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(!hide);
+                self.cursor_hidden = hide;
+            }
+        }
     }
 
     fn open_menu(&mut self) {
@@ -1550,6 +1567,10 @@ impl ApplicationHandler for App {
                 self.input.key(code, pressed);
             }
             WindowEvent::ModifiersChanged(m) => self.cmd_held = m.state().super_key(),
+            WindowEvent::CursorMoved { .. } => {
+                self.cursor_moved = Instant::now();
+                self.set_cursor_hidden(false);
+            }
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
         }
@@ -1591,6 +1612,9 @@ impl ApplicationHandler for App {
             }
         }
         self.refresh_overlay();
+        // tela cheia: esconde o cursor parado; fora dela, sempre à mostra
+        let idle = now.duration_since(self.cursor_moved) >= CURSOR_IDLE;
+        self.set_cursor_hidden(self.video.fullscreen && idle);
         if now >= self.next_sram_check {
             self.next_sram_check = now + SRAM_EVERY;
             self.flush_sram();

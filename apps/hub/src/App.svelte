@@ -1261,7 +1261,7 @@
           {:else if cat === 'RetroAchievements'}
             <h2>RetroAchievements</h2>
             {#if st?.ra}
-              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} pontos</div><span class="val okv">modo casual</span></div>
+              <div class="opt ro"><div><b>{st.ra.username}</b>conectado · {st.ra.score} {st.ra.score === 1 ? 'ponto' : 'pontos'}</div><span class="val okv">modo casual</span></div>
               <button class="opt" data-f onclick={raLogout}><div><b>Sair da conta</b>o Arkan esquece o token de acesso</div><span class="val dimv">sair</span></button>
               <p class="snote">As conquistas aparecem durante o jogo e vão para o seu perfil em retroachievements.org.</p>
             {:else}
@@ -1272,7 +1272,7 @@
               </form>
               <p class="snote">O Arkan guarda só o token de acesso, nunca a senha. Não tem conta? Crie em retroachievements.org.</p>
             {/if}
-            <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O hardcore chega quando o Arkan for aprovado pelo RetroAchievements.</p>
+            <p class="snote">Modo casual: as conquistas contam no seu perfil, fora do ranking hardcore. O modo hardcore ainda não está disponível no Arkan.</p>
           {:else if cat === 'Controles'}
             <h2>Controles</h2>
             {#if st}

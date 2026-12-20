@@ -142,12 +142,19 @@ impl Hub {
         Path::new(&f).file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
+    /// Pontos do jogador no RetroAchievements. Os da conta são os do login; os retratos que o
+    /// runtime grava a cada jogo trazem o total do perfil naquela hora: vale o mais recente.
+    /// `all` vem do mais recente para o mais antigo.
+    fn ra_score(account: Option<&arkan_cheevos::Account>, all: &[(String, arkan_cheevos::GameProgress)]) -> u32 {
+        all.first().map(|(_, p)| p.score).unwrap_or(0).max(account.map(|a| a.score).unwrap_or(0))
+    }
+
     /// Tela de conquistas: os retratos gravados pelo runtime, ligados aos jogos da biblioteca.
     fn achievements_json(&self) -> serde_json::Value {
         let account = arkan_cheevos::Account::load(&self.data);
         let mut all = arkan_cheevos::GameProgress::load_all(&self.data);
         all.sort_by_key(|(_, p)| std::cmp::Reverse(p.updated));
-        let score = all.first().map(|(_, p)| p.score).unwrap_or(0).max(account.as_ref().map(|a| a.score).unwrap_or(0));
+        let score = Self::ra_score(account.as_ref(), &all);
         let games: Vec<_> = all
             .into_iter()
             .map(|(stem, p)| {
@@ -257,7 +264,11 @@ impl Hub {
             "data_dir": self.data,
             "version": env!("CARGO_PKG_VERSION"),
             // só o nome e os pontos: o token nunca sai do servidor local
-            "ra": arkan_cheevos::Account::load(&self.data).map(|a| serde_json::json!({"username": a.username, "score": a.score})),
+            "ra": arkan_cheevos::Account::load(&self.data).map(|a| {
+                let mut all = arkan_cheevos::GameProgress::load_all(&self.data);
+                all.sort_by_key(|(_, p)| std::cmp::Reverse(p.updated));
+                serde_json::json!({"username": a.username, "score": Self::ra_score(Some(&a), &all)})
+            }),
             "error": self.last_error,
             "error_seq": self.error_seq,
             "added": {"seq": self.added.0, "titles": self.added.1},
