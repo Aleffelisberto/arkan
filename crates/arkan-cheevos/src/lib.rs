@@ -7,7 +7,7 @@
 //!   da rcheevos. O hash do jogo e as requisições HTTP rodam em threads; os
 //!   resultados e os eventos são entregues na thread do jogo em [`Session::pump`].
 //!
-//! Consoles: SNES, PS1, N64, GBA e PS2 ([`Console`]). A memória do console é
+//! Consoles: SNES, PS1, N64, GBA, PS2 e PSP ([`Console`]). A memória do console é
 //! montada pelo `rc_libretro.c` da própria rcheevos a partir do que o core
 //! expõe ([`Memory`]), do mesmo jeito que o RetroArch faz.
 //!

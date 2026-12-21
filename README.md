@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Seus jogos antigos, com cara de console novo.</b><br>
-  Super Nintendo, PlayStation, PlayStation 2, Nintendo 64 e Game Boy Advance numa biblioteca bonita,<br>
+  Super Nintendo, PlayStation, PlayStation 2, Nintendo 64, Game Boy Advance e PSP numa biblioteca bonita,<br>
   pronta para jogar no sofá com controle ou na mesa com teclado.
 </p>
 
@@ -121,11 +121,11 @@ mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
    **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**.
 3. Abra o Arkan, escolha a pasta onde estão seus jogos e pronto.
 
-Precisa de um Mac com Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro; os outros são
-baixados sozinhos no primeiro jogo de cada console.
+Precisa de um Mac com Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro; os outros (PSP
+incluído) são baixados sozinhos no primeiro jogo de cada console.
 
 **PS1 e PS2 pedem a BIOS do console.** Deixe o arquivo numa das suas pastas de jogos (no PS1,
-algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozinho.
+algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozinho. O PSP não precisa de BIOS.
 
 ### No Linux e no Windows
 

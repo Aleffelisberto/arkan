@@ -18,7 +18,7 @@ body:
     id: console
     attributes:
       label: Console
-      options: [SNES, PS1, PS2, N64, GBA]
+      options: [SNES, PS1, PS2, N64, GBA, PSP]
     validations:
       required: true
   - type: textarea
