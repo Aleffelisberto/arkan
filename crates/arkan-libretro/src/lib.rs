@@ -157,14 +157,17 @@ pub struct Dirs {
 // Estado compartilhado com os callbacks C
 // ---------------------------------------------------------------------------
 
+/// Quantas portas de controle o Arkan passa ao core (o N64 tem 4; o resto usa 1 ou 2).
+pub const PORTS: usize = 4;
+
 struct Ctx {
     pixel_format: PixelFormat,
     frame: Frame,
     frame_dirty: bool,
     audio: Vec<i16>,
-    input: [u16; 2],
+    input: [u16; PORTS],
     /// Analógicos por porta: [esquerdo x, esquerdo y, direito x, direito y] (y positivo = para baixo).
-    analog: [[i16; 4]; 2],
+    analog: [[i16; 4]; PORTS],
     system_dir: CString,
     save_dir: CString,
     av_update: Option<AvInfo>,
@@ -253,10 +256,9 @@ static ACTIVE_CORES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 
 /// Vibração pedida pelo core, por porta: [motor forte, motor fraco] (0..=65535). Atômicos e
 /// fora do contexto por thread: o core de PS2 pede a vibração da thread do EE.
-static RUMBLE: [[std::sync::atomic::AtomicU16; 2]; 2] = [
-    [std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0)],
-    [std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0)],
-];
+#[allow(clippy::declare_interior_mutable_const)] // só para repetir no array abaixo
+const MOTORS: [std::sync::atomic::AtomicU16; 2] = [std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0)];
+static RUMBLE: [[std::sync::atomic::AtomicU16; 2]; PORTS] = [MOTORS; PORTS];
 
 unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
     match RUMBLE.get(port as usize).and_then(|p| p.get(effect as usize)) {
@@ -603,7 +605,7 @@ unsafe extern "C" fn audio_sample_batch(data: *const i16, frames: usize) -> usiz
 unsafe extern "C" fn input_poll() {}
 
 unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id: c_uint) -> i16 {
-    if port > 1 {
+    if port as usize >= PORTS {
         return 0;
     }
     if device & ffi::RETRO_DEVICE_MASK == ffi::RETRO_DEVICE_ANALOG {
@@ -762,8 +764,8 @@ fn install_ctx(dirs: &Dirs) -> Result<()> {
         frame: Frame::default(),
         frame_dirty: false,
         audio: Vec::with_capacity(8192),
-        input: [0; 2],
-        analog: [[0; 4]; 2],
+        input: [0; PORTS],
+        analog: [[0; 4]; PORTS],
         system_dir: cstring(&dirs.system)?,
         save_dir: cstring(&dirs.saves)?,
         av_update: None,
@@ -965,19 +967,27 @@ impl Core {
         self.av
     }
 
-    /// Roda um frame de emulação com o estado dos botões das portas 1 e 2.
+    /// Liga um controle comum nas portas 2 até `n` (a 1 já vem ligada), para jogar a dois ou
+    /// mais.
+    pub fn connect_ports(&mut self, n: usize) {
+        for port in 1..n.min(PORTS) {
+            unsafe { (self.api.set_controller_port_device)(port as c_uint, ffi::RETRO_DEVICE_JOYPAD) };
+        }
+    }
+
     /// Analógicos para os próximos frames: por porta, [esq. x, esq. y, dir. x, dir. y].
-    pub fn set_analog(&mut self, analog: [[i16; 4]; 2]) {
+    pub fn set_analog(&mut self, analog: [[i16; 4]; PORTS]) {
         with_ctx(|c| c.analog = analog);
     }
 
-    /// Vibração que o core pediu para a porta (0 ou 1): (motor forte, motor fraco).
+    /// Vibração que o core pediu para a porta (0 a 3): (motor forte, motor fraco).
     pub fn rumble(&self, port: usize) -> (u16, u16) {
-        let p = &RUMBLE[port.min(1)];
+        let p = &RUMBLE[port.min(PORTS - 1)];
         (p[0].load(std::sync::atomic::Ordering::Relaxed), p[1].load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    pub fn run_frame(&mut self, input: [u16; 2]) {
+    /// Roda um frame de emulação com o estado dos botões de cada porta.
+    pub fn run_frame(&mut self, input: [u16; PORTS]) {
         with_ctx(|c| c.input = input);
         unsafe { call_guarded(self.api.run) };
         if let Some((av, g)) = with_ctx(|c| (c.av_update.take(), c.geometry_update.take())) {

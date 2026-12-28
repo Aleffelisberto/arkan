@@ -94,6 +94,8 @@ mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
 
 - 🎮 **Controle em tudo.** O hub inteiro navega pelo controle (ou teclado, ou mouse). DualSense,
   Xbox, 8BitDo, Pro Controller, GameSir… e vibra quando o jogo pede.
+- 👥 **Jogar junto no sofá.** Cada controle ligado é um jogador: até 4 no N64 e 2 no SNES, PS1 e
+  PS2. Dá para trocar quem é quem pelo menu do jogo.
 - ⏯️ **Continuar de onde parou.** Saiu no meio da fase? O "Continuar" volta exatamente ali. Se
   algo der errado, o ponto anterior fica guardado.
 - 🖼️ **Capas e tempo de jogo.** As capas vêm sozinhas e ficam salvas para abrir sem internet.

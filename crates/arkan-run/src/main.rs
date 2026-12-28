@@ -498,7 +498,7 @@ fn headless(mut core: Core, frames: u32, ppm: &Path, resume: Option<&Path>) -> R
     let mut run = |core: &mut Core, audio: &mut Vec<i16>| {
         n_frame += 1;
         let t0 = Instant::now();
-        core.run_frame([0, 0]);
+        core.run_frame([0; arkan_libretro::PORTS]);
         let d = t0.elapsed();
         let gpu = arkan_libretro::vulkan::take_gpu_wait();
         if d > Duration::from_millis(50) {
@@ -658,9 +658,22 @@ fn autosave_every() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Quantos jogadores o console do core aceita: 4 no N64, 1 nos portáteis (GBA e PSP jogavam
+/// em rede entre aparelhos) e 2 no resto, como nas entradas dos aparelhos.
+fn players_for(core_name: &str) -> usize {
+    let n = core_name.to_lowercase();
+    if n.contains("n64") || n.contains("mupen") {
+        4
+    } else if n.contains("gba") || n.contains("ppsspp") {
+        1
+    } else {
+        2
+    }
+}
+
 impl App {
     fn new(
-        core: Core,
+        mut core: Core,
         stem: String,
         dirs: Dirs,
         data: PathBuf,
@@ -678,6 +691,8 @@ impl App {
         } else {
             input::Mode::Digital
         };
+        let players = players_for(&name);
+        core.connect_ports(players);
         let av = core.av();
         Self {
             audio: {
@@ -685,7 +700,7 @@ impl App {
                 a.set_volume(video.game_volume);
                 a
             },
-            input: input::Input::new(mode, &arkan_library::controls::Controls::load(&data)),
+            input: input::Input::new(mode, players, &arkan_library::controls::Controls::load(&data)),
             frame_dt: Duration::from_secs_f64(1.0 / av.timing.fps.max(1.0)),
             next_frame: Instant::now(),
             audio_buf: Vec::with_capacity(4096),
@@ -1176,6 +1191,12 @@ impl App {
                 note: Some(note),
             });
         }
+        // mais de um controle num jogo para vários: quem é quem, e trocar
+        let lineup = self.input.lineup();
+        if self.input.players() > 1 && lineup.len() > 1 {
+            let note = lineup.iter().map(|(p, n)| format!("Jogador {}: {n}", p + 1)).collect::<Vec<_>>().join(" · ");
+            items.push(Item { action: Action::Players, label: "Trocar jogadores", value: String::new(), enabled: true, note: Some(note) });
+        }
         items.push(Item { action: Action::Shortcuts, label: "Atalhos", value: String::new(), enabled: true, note: None });
         items.push(Item { action: Action::Quit, label: "Sair para o Arkan", value: String::new(), enabled: true, note: None });
         items
@@ -1250,6 +1271,10 @@ impl App {
     fn act(&mut self, a: Action, el: &ActiveEventLoop) {
         match a {
             Action::Resume => self.close_menu(),
+            Action::Players => {
+                self.input.rotate_players();
+                self.dirty = true;
+            }
             Action::Shortcuts => {
                 self.shortcuts = true;
                 self.dirty = true;
@@ -1393,13 +1418,15 @@ impl App {
                 self.dirty = true;
                 return;
             }
-            // só pausa se era o último controle e alguém estava jogando com ele
+            // o input só avisa quando um jogador que estava jogando ficou sem controle
             Nav::PadLost => {
-                if !self.input.pad_connected() && self.input.pad_used() {
-                    self.open_menu();
-                    self.pad_lost = Some(false);
-                    self.dirty = true;
-                }
+                self.open_menu();
+                self.pad_lost = Some(false);
+                self.dirty = true;
+                return;
+            }
+            Nav::Joined(p) => {
+                self.status(&format!("Controle conectado: jogador {}", p + 1));
                 return;
             }
             Nav::PadFound => {

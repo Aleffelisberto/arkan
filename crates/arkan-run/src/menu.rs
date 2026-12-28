@@ -36,6 +36,8 @@ pub enum Action {
     Widescreen,
     /// lista de conquistas do RetroAchievements deste jogo
     Cheevos,
+    /// troca os jogadores entre os controles (com mais de um controle ligado)
+    Players,
     /// lista de atalhos do controle e do teclado
     Shortcuts,
     /// liga/desliga o ajuste de compatibilidade da lista do Arkan (reabre o jogo no mesmo ponto)
