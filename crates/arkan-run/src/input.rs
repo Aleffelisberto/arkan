@@ -28,6 +28,8 @@ pub enum Nav {
     PadLost,
     /// Um controle conectou.
     PadFound,
+    /// Um controle entrou como o jogador `n` (0 = jogador 1), num jogo para mais de um.
+    Joined(u8),
 }
 
 /// Quanto tempo segurar o botão central para ver os atalhos.
@@ -51,24 +53,16 @@ pub struct Input {
     /// botão do controle → botões do joypad
     #[cfg(feature = "gamepad")]
     padmap: Vec<(gilrs::Button, u32)>,
-    /// Analógico esquerdo usado como cima/baixo no menu (com histerese, à parte do joypad:
-    /// no N64 e no PS2 o analógico não aperta o direcional).
-    stick_nav: i8,
-    /// O mesmo, na horizontal.
-    stick_nav_x: i8,
     keys: u16,
-    pad: u16,
+    /// Controles conectados, cada um com o seu jogador.
+    devs: Vec<Dev>,
+    /// Quantos jogadores o console aceita (portas que o jogo enxerga).
+    players: usize,
     nav: Vec<Nav>,
     mode: Mode,
     /// Setas (cima, baixo, esquerda, direita) e I/K/J/L (analógico direito) no teclado.
     arrows: [bool; 4],
     ijkl: [bool; 4],
-    /// Eixos do controle: esquerdo x/y, direito x/y (-1..1, y para cima).
-    axes: [f32; 4],
-    /// Direcional que chega como eixo (hat) em vez de 4 botões (controles HID genéricos, como
-    /// o GameSir Nova Lite no modo Android): x e y em -1, 0 ou 1 (y para cima).
-    #[cfg(feature = "gamepad")]
-    hat: (i8, i8),
     #[cfg(feature = "gamepad")]
     gilrs: Option<gilrs::Gilrs>,
     /// Pro Controller e controles no modo Switch, decodificados pelo `arkan-pad` (macOS).
@@ -94,11 +88,68 @@ pub struct Input {
     mode_at: Option<std::time::Instant>,
     #[cfg(feature = "gamepad")]
     mode_long: bool,
-    /// Algum botão do controle foi apertado nesta sessão.
-    pad_used: bool,
     /// Vibração pelo force feedback do gilrs (Linux e Windows; no macOS ele não tem).
     #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
     ff: Option<(gilrs::ff::Effect, (u16, u16))>,
+}
+
+/// De onde vem um controle: do gilrs ou do leitor próprio do modo Switch (`arkan-pad`, que só
+/// lê um controle por vez).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DevId {
+    #[cfg(feature = "gamepad")]
+    Gilrs(gilrs::GamepadId),
+    #[cfg_attr(not(feature = "gamepad"), allow(dead_code))]
+    Switch,
+}
+
+/// Um controle conectado: o jogador dele e o que está apertado nele.
+struct Dev {
+    id: DevId,
+    name: String,
+    /// Porta do jogador no console (0 = jogador 1).
+    port: usize,
+    pad: u16,
+    /// Eixos: esquerdo x/y, direito x/y (-1..1, y para cima).
+    axes: [f32; 4],
+    /// Direcional que chega como eixo (hat) em vez de 4 botões (controles HID genéricos, como
+    /// o GameSir Nova Lite no modo Android): x e y em -1, 0 ou 1 (y para cima).
+    hat: (i8, i8),
+    /// Analógico esquerdo usado como cima/baixo no menu (com histerese, à parte do joypad:
+    /// no N64 e no PS2 o analógico não aperta o direcional).
+    stick_nav: i8,
+    /// O mesmo, na horizontal.
+    stick_nav_x: i8,
+    /// Alguém apertou um botão nele.
+    used: bool,
+}
+
+/// Porta para um controle novo: a primeira sem controle, ou a do jogador 1 quando todas já têm
+/// (num jogo de um jogador, todos os controles mexem no mesmo personagem).
+fn free_port(taken: &[usize], players: usize) -> usize {
+    (0..players.max(1)).find(|p| !taken.contains(p)).unwrap_or(0)
+}
+
+/// Nome curto do controle ("DualSense", "Xbox").
+fn short(n: &str) -> String {
+    #[cfg(feature = "gamepad")]
+    return arkan_pad::short_name(n);
+    #[cfg(not(feature = "gamepad"))]
+    n.to_string()
+}
+
+/// Roda os jogadores entre os controles: o 1 vira 2, o 2 vira 3… e o último vira 1. Só entre
+/// as portas que têm controle (ou as duas primeiras, se só uma tem).
+fn rotate(ports: &mut [usize], players: usize) {
+    let used = ports.iter().max().map_or(0, |m| m + 1).max(2).min(players);
+    if used < 2 {
+        return;
+    }
+    for p in ports {
+        if *p < used {
+            *p = (*p + 1) % used;
+        }
+    }
 }
 
 fn set(bits: &mut u16, button: u32, on: bool) {
@@ -198,7 +249,8 @@ fn warn_unknown<T>(what: &str, name: &str) -> Option<T> {
 }
 
 impl Input {
-    pub fn new(mode: Mode, controls: &arkan_library::controls::Controls) -> Self {
+    /// `players`: quantos jogadores o console aceita (1 a [`arkan_libretro::PORTS`]).
+    pub fn new(mode: Mode, players: usize, controls: &arkan_library::controls::Controls) -> Self {
         let keymap = controls
             .keyboard
             .iter()
@@ -210,21 +262,18 @@ impl Input {
             .iter()
             .filter_map(|(b, p)| Some((pad_by_name(p).or_else(|| warn_unknown("botão", p))?, button_id(b)?)))
             .collect();
-        Self {
+        #[allow(unused_mut)] // sem controles, fica vazio
+        let mut me = Self {
             keymap,
             #[cfg(feature = "gamepad")]
             padmap,
-            stick_nav: 0,
-            stick_nav_x: 0,
             keys: 0,
-            pad: 0,
+            devs: Vec::new(),
+            players: players.clamp(1, arkan_libretro::PORTS),
             nav: Vec::new(),
             mode,
             arrows: [false; 4],
             ijkl: [false; 4],
-            axes: [0.0; 4],
-            #[cfg(feature = "gamepad")]
-            hat: (0, 0),
             #[cfg(all(feature = "gamepad", not(target_os = "macos")))]
             ff: None,
             #[cfg(feature = "gamepad")]
@@ -249,7 +298,6 @@ impl Input {
             mode_at: None,
             #[cfg(feature = "gamepad")]
             mode_long: false,
-            pad_used: false,
             #[cfg(feature = "gamepad")]
             gilrs: match gilrs::Gilrs::new() {
                 Ok(g) => {
@@ -263,6 +311,73 @@ impl Input {
                     None
                 }
             },
+        };
+        // os controles que já estavam ligados entram na ordem em que o sistema os conhece
+        #[cfg(feature = "gamepad")]
+        {
+            let present: Vec<(gilrs::GamepadId, String)> = me
+                .gilrs
+                .iter()
+                .flat_map(|g| g.gamepads())
+                .filter(|(_, gp)| gp.is_connected() && !arkan_pad::ours(gp.vendor_id(), gp.product_id()))
+                .map(|(id, gp)| (id, gp.name().to_string()))
+                .collect();
+            for (id, name) in present {
+                me.dev(DevId::Gilrs(id), &name, false);
+            }
+        }
+        me
+    }
+
+    /// Índice do controle em `devs`, cadastrando-o (com o próximo jogador livre) se é novo.
+    /// `announce`: avisa o jogo de que alguém entrou (conectou com o jogo aberto).
+    fn dev(&mut self, id: DevId, name: &str, announce: bool) -> usize {
+        if let Some(i) = self.devs.iter().position(|d| d.id == id) {
+            return i;
+        }
+        let taken: Vec<usize> = self.devs.iter().map(|d| d.port).collect();
+        let port = free_port(&taken, self.players);
+        if self.players > 1 {
+            eprintln!("controle {name}: jogador {}", port + 1);
+            if announce {
+                self.nav.push(Nav::Joined(port as u8));
+            }
+        }
+        self.devs.push(Dev {
+            id,
+            name: name.to_string(),
+            port,
+            pad: 0,
+            axes: [0.0; 4],
+            hat: (0, 0),
+            stick_nav: 0,
+            stick_nav_x: 0,
+            used: false,
+        });
+        self.devs.len() - 1
+    }
+
+    /// Quantos jogadores o console aceita.
+    pub fn players(&self) -> usize {
+        self.players
+    }
+
+    /// Controles ligados e o jogador de cada um, na ordem dos jogadores: (jogador, nome curto).
+    pub fn lineup(&self) -> Vec<(usize, String)> {
+        let mut v: Vec<(usize, String)> = self.devs.iter().map(|d| (d.port, short(&d.name))).collect();
+        v.sort_by_key(|(p, _)| *p);
+        v
+    }
+
+    /// Troca os jogadores entre os controles (o 1 vira 2, o 2 vira 1; com mais, roda).
+    pub fn rotate_players(&mut self) {
+        let mut ports: Vec<usize> = self.devs.iter().map(|d| d.port).collect();
+        rotate(&mut ports, self.players);
+        for (d, p) in self.devs.iter_mut().zip(ports) {
+            d.port = p;
+            // nada fica apertado no jogador antigo
+            d.pad = 0;
+            d.axes = [0.0; 4];
         }
     }
 
@@ -327,7 +442,7 @@ impl Input {
         #[cfg(feature = "gamepad")]
         {
             use gilrs::{Axis, Button, EventType};
-            // (evento, Select segurado, Start segurado, nome do controle)
+            // (controle, evento, Select segurado, Start segurado, nome do controle)
             let mut events = Vec::new();
             if let Some(g) = &mut self.gilrs {
                 while let Some(ev) = g.next_event() {
@@ -336,34 +451,39 @@ impl Input {
                     if arkan_pad::ours(gp.vendor_id(), gp.product_id()) {
                         continue;
                     }
-                    events.push((ev.event, gp.is_pressed(Button::Select), gp.is_pressed(Button::Start), gp.name().to_string()));
+                    events.push((ev.id, ev.event, gp.is_pressed(Button::Select), gp.is_pressed(Button::Start), gp.name().to_string()));
                 }
             }
-            for (event, select_held, start_held, name) in events {
+            for (id, event, select_held, start_held, name) in events {
+                let id = DevId::Gilrs(id);
+                if event == EventType::Disconnected {
+                    self.pad_lost(id);
+                    continue;
+                }
+                let i = self.dev(id, &name, true);
                 match event {
-                    EventType::ButtonPressed(b, _) => self.pad_button(b, true, select_held, start_held),
-                    EventType::ButtonReleased(b, _) => self.pad_button(b, false, select_held, start_held),
+                    EventType::ButtonPressed(b, _) => self.pad_button(i, b, true, select_held, start_held),
+                    EventType::ButtonReleased(b, _) => self.pad_button(i, b, false, select_held, start_held),
                     // direcional como eixo: vira os mesmos 4 botões
                     EventType::AxisChanged(Axis::DPadX, v, _) => {
                         let x = hat_dir(v);
-                        let old = std::mem::replace(&mut self.hat.0, x);
+                        let old = std::mem::replace(&mut self.devs[i].hat.0, x);
                         for (b, on) in hat_changes(old, x, Button::DPadLeft, Button::DPadRight) {
-                            self.pad_button(b, on, select_held, start_held);
+                            self.pad_button(i, b, on, select_held, start_held);
                         }
                     }
                     EventType::AxisChanged(Axis::DPadY, v, _) => {
                         let y = hat_dir(v);
-                        let old = std::mem::replace(&mut self.hat.1, y);
+                        let old = std::mem::replace(&mut self.devs[i].hat.1, y);
                         for (b, on) in hat_changes(old, y, Button::DPadDown, Button::DPadUp) {
-                            self.pad_button(b, on, select_held, start_held);
+                            self.pad_button(i, b, on, select_held, start_held);
                         }
                     }
-                    EventType::AxisChanged(a, v, _) => self.pad_axis(a, v),
+                    EventType::AxisChanged(a, v, _) => self.pad_axis(i, a, v),
                     EventType::Connected => {
                         eprintln!("controle conectado: {name}");
                         self.nav.push(Nav::PadFound);
                     }
-                    EventType::Disconnected => self.pad_lost(),
                     _ => {}
                 }
             }
@@ -378,13 +498,20 @@ impl Input {
                             _ => {}
                         }
                         let (select, start) = self.switch_held;
-                        self.pad_button(b, on, select, start);
+                        let name = self.switch_name.clone();
+                        let i = self.dev(DevId::Switch, &name, true);
+                        self.pad_button(i, b, on, select, start);
                     }
-                    arkan_pad::Event::Axis(a, v) => self.pad_axis(a, v),
+                    arkan_pad::Event::Axis(a, v) => {
+                        let name = self.switch_name.clone();
+                        let i = self.dev(DevId::Switch, &name, true);
+                        self.pad_axis(i, a, v);
+                    }
                     arkan_pad::Event::Connected(name) => {
                         eprintln!("controle conectado: {name}");
                         self.switch_on = true;
                         self.switch_name = name.clone();
+                        self.dev(DevId::Switch, &name, true);
                         self.nav.push(Nav::PadFound);
                     }
                     arkan_pad::Event::Power(p) => self.switch_power = Some(p),
@@ -392,7 +519,7 @@ impl Input {
                         self.switch_held = (false, false);
                         self.switch_on = false;
                         self.switch_power = None;
-                        self.pad_lost();
+                        self.pad_lost(DevId::Switch);
                     }
                 }
             }
@@ -402,11 +529,6 @@ impl Input {
                 self.nav.push(Nav::ShortcutsOn);
             }
         }
-    }
-
-    /// Alguém jogou com o controle nesta sessão (não só deixou ele ligado).
-    pub fn pad_used(&self) -> bool {
-        self.pad_used
     }
 
     /// Relê a carga dos controles que o sistema conhece. Na thread principal (macOS), de tempos
@@ -459,16 +581,18 @@ impl Input {
 
     /// Analógicos (y para cima): guarda o valor e, conforme o modo, aperta o direcional.
     #[cfg(feature = "gamepad")]
-    fn pad_axis(&mut self, a: gilrs::Axis, v: f32) {
+    fn pad_axis(&mut self, i: usize, a: gilrs::Axis, v: f32) {
         use gilrs::Axis;
         if debug() && v.abs() > 0.5 {
             eprintln!("[pad] eixo {a:?} {v:.2}");
         }
+        let mode = self.mode;
+        let d = &mut self.devs[i];
         match a {
-            Axis::RightStickX => self.axes[2] = v,
-            Axis::RightStickY => self.axes[3] = v,
+            Axis::RightStickX => d.axes[2] = v,
+            Axis::RightStickY => d.axes[3] = v,
             Axis::LeftStickX => {
-                self.axes[0] = v;
+                d.axes[0] = v;
                 let dir = if v > 0.5 {
                     1
                 } else if v < -0.5 {
@@ -476,23 +600,23 @@ impl Input {
                 } else if v.abs() < 0.3 {
                     0
                 } else {
-                    self.stick_nav_x
+                    d.stick_nav_x
                 };
-                if dir != self.stick_nav_x {
+                if dir != d.stick_nav_x {
                     match dir {
                         1 => self.nav.push(Nav::Right),
                         -1 => self.nav.push(Nav::Left),
                         _ => {}
                     }
-                    self.stick_nav_x = dir;
+                    d.stick_nav_x = dir;
                 }
-                if self.mode == Mode::Digital {
-                    set(&mut self.pad, J::LEFT, v < -0.5);
-                    set(&mut self.pad, J::RIGHT, v > 0.5);
+                if mode == Mode::Digital {
+                    set(&mut d.pad, J::LEFT, v < -0.5);
+                    set(&mut d.pad, J::RIGHT, v > 0.5);
                 }
             }
             Axis::LeftStickY => {
-                self.axes[1] = v;
+                d.axes[1] = v;
                 // Um passo por empurrão: só conta de novo depois de voltar ao centro (< 0,3).
                 let dir = if v > 0.5 {
                     1
@@ -501,19 +625,19 @@ impl Input {
                 } else if v.abs() < 0.3 {
                     0
                 } else {
-                    self.stick_nav
+                    d.stick_nav
                 };
-                if dir != self.stick_nav {
+                if dir != d.stick_nav {
                     match dir {
                         1 => self.nav.push(Nav::Up),
                         -1 => self.nav.push(Nav::Down),
                         _ => {}
                     }
-                    self.stick_nav = dir;
+                    d.stick_nav = dir;
                 }
-                if self.mode == Mode::Digital {
-                    set(&mut self.pad, J::UP, v > 0.5);
-                    set(&mut self.pad, J::DOWN, v < -0.5);
+                if mode == Mode::Digital {
+                    set(&mut d.pad, J::UP, v > 0.5);
+                    set(&mut d.pad, J::DOWN, v < -0.5);
                 }
             }
             _ => {}
@@ -521,20 +645,22 @@ impl Input {
     }
 
     #[cfg(feature = "gamepad")]
-    fn pad_lost(&mut self) {
-        eprintln!("controle desconectado");
-        self.pad = 0;
-        self.axes = [0.0; 4];
-        self.hat = (0, 0);
+    fn pad_lost(&mut self, id: DevId) {
         self.mode_at = None;
-        self.nav.push(Nav::PadLost);
+        let Some(i) = self.devs.iter().position(|d| d.id == id) else { return };
+        let d = self.devs.remove(i);
+        eprintln!("controle desconectado: {}", d.name);
+        // pausa só se alguém jogava com ele e o jogador ficou sem controle
+        if d.used && !self.devs.iter().any(|o| o.port == d.port) {
+            self.nav.push(Nav::PadLost);
+        }
     }
 
     /// Um botão do controle (físico ou do direcional em eixo): menu do Arkan e joypad.
     #[cfg(feature = "gamepad")]
-    fn pad_button(&mut self, b: gilrs::Button, on: bool, select_held: bool, start_held: bool) {
+    fn pad_button(&mut self, i: usize, b: gilrs::Button, on: bool, select_held: bool, start_held: bool) {
         use gilrs::Button;
-        self.pad_used |= on;
+        self.devs[i].used |= on;
         if debug() && on {
             eprintln!("[pad] botão {b:?}");
         }
@@ -572,7 +698,7 @@ impl Input {
             }
         }
         for id in self.padmap.iter().filter(|(p, _)| *p == b).map(|(_, id)| *id).collect::<Vec<_>>() {
-            set(&mut self.pad, id, on);
+            set(&mut self.devs[i].pad, id, on);
         }
     }
 
@@ -584,15 +710,17 @@ impl Input {
     /// Solta todos os botões (ao abrir o menu, nada fica "preso" no jogo).
     pub fn clear(&mut self) {
         self.keys = 0;
-        self.pad = 0;
+        for d in &mut self.devs {
+            d.pad = 0;
+            d.axes = [0.0; 4];
+        }
         self.arrows = [false; 4];
         self.ijkl = [false; 4];
-        self.axes = [0.0; 4];
     }
 
-    /// Analógicos da porta 1 no formato libretro (-32767..32767, y para baixo).
-    /// O controle tem prioridade; sem ele, o teclado empurra o analógico até o fim.
-    pub fn analog(&self) -> [[i16; 4]; 2] {
+    /// Analógicos de cada porta no formato libretro (-32767..32767, y para baixo).
+    /// O controle tem prioridade; sem ele, o teclado empurra o analógico do jogador 1 até o fim.
+    pub fn analog(&self) -> [[i16; 4]; arkan_libretro::PORTS] {
         const MAX: f32 = 32767.0;
         let keys = |d: &[bool; 4]| {
             let x = (d[3] as i8 - d[2] as i8) as f32;
@@ -601,17 +729,32 @@ impl Input {
             let n = if x != 0.0 && y != 0.0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
             (x * n, y * n)
         };
-        let pick = |pad: (f32, f32), kb: (f32, f32)| if pad != (0.0, 0.0) { pad } else { kb };
-        let left_kb = if self.mode == Mode::Analog { keys(&self.arrows) } else { (0.0, 0.0) };
-        let (lx, ly) = pick(dead_zone(self.axes[0], -self.axes[1]), left_kb);
-        let (rx, ry) = pick(dead_zone(self.axes[2], -self.axes[3]), keys(&self.ijkl));
         let q = |v: f32| (v.clamp(-1.0, 1.0) * MAX) as i16;
-        [[q(lx), q(ly), q(rx), q(ry)], [0; 4]]
+        let mut out = [[0; 4]; arkan_libretro::PORTS];
+        for (port, o) in out.iter_mut().enumerate() {
+            // vários controles no mesmo jogador: vale o primeiro com o analógico fora do centro
+            let stick = |a: usize| {
+                self.devs.iter().filter(|d| d.port == port).map(|d| dead_zone(d.axes[a], -d.axes[a + 1])).find(|v| *v != (0.0, 0.0))
+            };
+            let (kl, kr) = match port {
+                0 => (if self.mode == Mode::Analog { keys(&self.arrows) } else { (0.0, 0.0) }, keys(&self.ijkl)),
+                _ => ((0.0, 0.0), (0.0, 0.0)),
+            };
+            let (lx, ly) = stick(0).unwrap_or(kl);
+            let (rx, ry) = stick(2).unwrap_or(kr);
+            *o = [q(lx), q(ly), q(rx), q(ry)];
+        }
+        out
     }
 
-    /// Estado das portas 1 e 2 (teclado e controle somados na porta 1).
-    pub fn state(&self) -> [u16; 2] {
-        [self.keys | self.pad, 0]
+    /// Botões apertados em cada porta (o teclado é sempre o jogador 1).
+    pub fn state(&self) -> [u16; arkan_libretro::PORTS] {
+        let mut out = [0; arkan_libretro::PORTS];
+        out[0] = self.keys;
+        for d in &self.devs {
+            out[d.port] |= d.pad;
+        }
+        out
     }
 }
 
@@ -636,13 +779,14 @@ mod tests {
     #[test]
     fn select_plus_bumpers_are_state_hotkeys() {
         use gilrs::Button::*;
-        let mut i = Input::new(super::Mode::Digital, &arkan_library::controls::Controls::default());
-        i.pad_button(RightTrigger, true, true, false);
-        i.pad_button(LeftTrigger, true, true, false);
+        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default());
+        let d = i.dev(DevId::Switch, "teste", false);
+        i.pad_button(d, RightTrigger, true, true, false);
+        i.pad_button(d, LeftTrigger, true, true, false);
         assert_eq!(i.take_nav(), vec![Nav::SaveState, Nav::LoadState]);
         // o RB do atalho não chega ao jogo; sem Select, chega
         assert_eq!(i.state()[0], 0);
-        i.pad_button(RightTrigger, true, false, false);
+        i.pad_button(d, RightTrigger, true, false, false);
         assert!(i.take_nav().is_empty());
         assert_ne!(i.state()[0], 0);
     }
@@ -650,10 +794,67 @@ mod tests {
     #[test]
     fn select_plus_north_is_fullscreen() {
         use gilrs::Button::*;
-        let mut i = Input::new(super::Mode::Digital, &arkan_library::controls::Controls::default());
-        i.pad_button(North, true, true, false);
+        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default());
+        let d = i.dev(DevId::Switch, "teste", false);
+        i.pad_button(d, North, true, true, false);
         assert_eq!(i.take_nav(), vec![Nav::Fullscreen]);
         assert_eq!(i.state()[0], 0);
+    }
+
+    #[test]
+    fn new_pads_take_the_next_free_player() {
+        assert_eq!(free_port(&[], 2), 0);
+        assert_eq!(free_port(&[0], 2), 1);
+        // todos ocupados (ou jogo de um jogador): entra junto com o jogador 1
+        assert_eq!(free_port(&[0, 1], 2), 0);
+        assert_eq!(free_port(&[0], 1), 0);
+        // o jogador 1 saiu: quem chega vira o 1
+        assert_eq!(free_port(&[1], 4), 0);
+    }
+
+    #[test]
+    fn rotating_swaps_players() {
+        let mut p = vec![0, 1];
+        rotate(&mut p, 2);
+        assert_eq!(p, vec![1, 0]);
+        let mut p = vec![0, 1, 2];
+        rotate(&mut p, 4);
+        assert_eq!(p, vec![1, 2, 0]);
+        // um controle só: passa a ser o jogador 2 (e volta no próximo)
+        let mut p = vec![0];
+        rotate(&mut p, 2);
+        assert_eq!(p, vec![1]);
+        // jogo de um jogador: não muda nada
+        let mut p = vec![0, 0];
+        rotate(&mut p, 1);
+        assert_eq!(p, vec![0, 0]);
+    }
+
+    #[test]
+    fn each_pad_plays_its_own_player() {
+        use gilrs::Button::*;
+        let mut i = Input::new(super::Mode::Digital, 2, &arkan_library::controls::Controls::default());
+        i.devs.clear();
+        let a = i.dev(DevId::Switch, "um", false);
+        // o gilrs não cria id de controle sem controle de verdade: o segundo entra direto
+        i.devs.push(Dev { id: DevId::Switch, name: "dois".into(), port: 1, pad: 0, axes: [0.0; 4], hat: (0, 0), stick_nav: 0, stick_nav_x: 0, used: false });
+        let b = i.devs.len() - 1;
+        i.pad_button(a, South, true, false, false);
+        assert_ne!(i.state()[0], 0);
+        assert_eq!(i.state()[1], 0);
+        i.pad_button(a, South, false, false, false);
+        i.pad_button(b, South, true, false, false);
+        assert_eq!(i.state()[0], 0);
+        assert_ne!(i.state()[1], 0);
+        // analógico do jogador 2 só no jogador 2
+        i.devs[b].axes = [1.0, 0.0, 0.0, 0.0];
+        let an = i.analog();
+        assert_eq!(an[0][0], 0);
+        assert!(an[1][0] > 30000);
+        // trocar: o controle "dois" vira o jogador 1
+        i.rotate_players();
+        assert_eq!(i.devs[b].port, 0);
+        assert_eq!(i.devs[a].port, 1);
     }
 
     #[test]

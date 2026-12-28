@@ -619,3 +619,21 @@ subiu para a 9.0.5 ou mais nova. Nela, ler o nome de um arquivo dentro do zip po
   e `.chd` não têm hash na rcheevos e ficam com aviso. A memória vem do bloco de 64 MB que o
   PPSSPP expõe (sem mapa de memória).
 - **Controle:** modo com analógico (`DualAnalog`): o analógico esquerdo é o do PSP.
+
+## Vários jogadores no mesmo computador
+
+- **Cada controle é um jogador.** Antes todos os controles e o teclado iam para o jogador 1. Agora
+  o primeiro controle é o jogador 1, o segundo é o 2, e assim por diante, na ordem em que foram
+  ligados. O teclado é sempre o jogador 1.
+- **Quantos jogadores:** 4 no N64; 2 no SNES, PS1 e PS2 (as duas entradas dos aparelhos); 1 no GBA
+  e no PSP, em que o multiplayer era entre aparelhos. Com mais controles do que jogadores, os que
+  sobram mexem no jogador 1, como era antes (num jogo de um jogador, qualquer controle joga).
+- **Quem sai e quem chega:** um controle que desconecta libera o jogador dele, e o próximo que
+  ligar ocupa o primeiro jogador livre. Conectar com o jogo aberto mostra "Controle conectado:
+  jogador N". O jogo só pausa pedindo o controle de volta quando um jogador que estava jogando
+  fica sem nenhum controle.
+- **Trocar jogadores:** com dois ou mais controles, o menu do jogo ganha "Trocar jogadores", que
+  passa o 1 para o 2, o 2 para o 1 (com mais, roda) e mostra quem é quem embaixo.
+- **Menu e atalhos:** qualquer controle abre o menu e usa os atalhos, como num console.
+- **Ainda não tem:** multitap (3 ou 4 jogadores no SNES, PS1 e PS2) e vibração separada por
+  jogador: a vibração continua sendo a do jogador 1, em todos os controles.
