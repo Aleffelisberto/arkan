@@ -13,6 +13,7 @@ export interface Rec {
   ps1: number
   n64: number
   ps2: number
+  psp: number
 }
 
 /** Tela onde a janela está, em pixels físicos. */
@@ -43,7 +44,7 @@ export function strongGpu(chip: string): boolean {
 }
 
 /**
- * Resoluções nativas: PS1 e N64 ~240 linhas, PS2 448. A recomendada é a que chega mais
+ * Resoluções nativas: PS1 e N64 ~240 linhas, PS2 448, PSP 272. A recomendada é a que chega mais
  * perto da altura da tela sem passar muito dela (acima disso só custa desempenho), limitada
  * pelo que a GPU aguenta e pelos passos que cada core aceita.
  */
@@ -54,11 +55,13 @@ export function recommend(s: Screen, chip: string): Rec {
   const ps1 = Math.max(1, Math.min(5, Math.floor((h * 1.05) / 240)))
   const n64 = h >= 900 && strong ? 4 : h >= 400 ? 2 : 1
   const ps2 = h >= 1400 && strong ? 4 : h >= 700 ? 2 : 1
-  return { widescreen: isWide(s), ps1, n64, ps2 }
+  // PSP: 2× (544p) é leve até num M1; 3× (816p) e 4× (1088p) só com GPU forte e tela que mostre
+  const psp = strong ? Math.max(2, Math.min(4, Math.floor((h * 1.05) / 272))) : h >= 500 ? 2 : 1
+  return { widescreen: isWide(s), ps1, n64, ps2, psp }
 }
 
 /** Linhas aproximadas de uma resolução interna ("~960p"). */
-export function linesLabel(console: 'PS1' | 'N64' | 'PS2', r: number): string {
-  const base = console === 'PS2' ? 448 : 240
+export function linesLabel(console: 'PS1' | 'N64' | 'PS2' | 'PSP', r: number): string {
+  const base = console === 'PS2' ? 448 : console === 'PSP' ? 272 : 240
   return `~${base * r}p`
 }

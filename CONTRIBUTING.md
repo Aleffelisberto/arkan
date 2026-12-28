@@ -29,7 +29,7 @@ O Arkan tem duas metades que conversam por linha de comando:
 | `apps/hub` | Interface do hub (Svelte 5 + Vite). Quase tudo está em `src/App.svelte`; estilos em `src/app.css`; chamadas ao servidor em `src/lib/api.ts` |
 | `crates/arkan-hub` | Servidor do hub: rotas `/api/*`, biblioteca, capas, sincronização, abre o `arkan-run` |
 | `crates/arkan-run` | Runtime do jogo: vídeo (`video.rs`), áudio, entrada (`input.rs`), menu do jogo (`menu.rs`, desenhado pelo próprio runtime com `overlay.rs`), vibração, bateria |
-| `crates/arkan-libretro` | Carrega o core libretro, converte vídeo, save state, contexto Vulkan para PS2/N64 |
+| `crates/arkan-libretro` | Carrega o core libretro, converte vídeo, save state, contexto Vulkan para PS2/N64/PSP |
 | `crates/arkan-library` | Varre pastas, identifica jogos (CRC32, código do disco), ajustes por jogo e a lista de compatibilidade |
 | `crates/arkan-cheevos` | RetroAchievements (modo casual) sobre a rcheevos |
 | `crates/arkan-pad` | Leitura HID dos controles que o macOS lê errado (modo Switch) |
@@ -49,9 +49,9 @@ navegador, o registro sai no terminal).
 ## Preparando a máquina
 
 - Rust estável (`rustup`), Node 22, Python 3.
-- macOS: Xcode Command Line Tools e Homebrew (para o MoltenVK do PS2).
+- macOS: Xcode Command Line Tools e Homebrew (para o MoltenVK do PS2 e do PSP).
 - Linux: `sudo apt install libasound2-dev libudev-dev pkg-config curl unzip`, Chrome ou
-  Chromium e um driver Vulkan (`mesa-vulkan-drivers`) para PS2 e N64.
+  Chromium e um driver Vulkan (`mesa-vulkan-drivers`) para PS2, N64 e PSP.
 - Windows: Git for Windows (os scripts rodam no Git Bash), Rust com o Visual Studio Build
   Tools, Edge ou Chrome. Python pelo instalador oficial ou `winget install Python.Python.3.12`.
 

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Seus jogos antigos, com cara de console novo.</b><br>
-  Super Nintendo, PlayStation, PlayStation 2, Nintendo 64 e Game Boy Advance numa biblioteca bonita,<br>
+  Super Nintendo, PlayStation, PlayStation 2, Nintendo 64, Game Boy Advance e PSP numa biblioteca bonita,<br>
   pronta para jogar no sofá com controle ou na mesa com teclado.
 </p>
 
@@ -41,8 +41,8 @@ O Arkan é um hub de emuladores que tenta parecer o menu de um console moderno, 
 planilha de configurações. Você mostra onde estão seus jogos, ele encontra cada um, coloca as
 capas e deixa tudo pronto. Abriu, jogou. Fechou, ele lembra onde você parou.
 
-Por baixo ele usa emuladores libretro consagrados (bsnes, SwanStation, PCSX2, Mupen64Plus-Next e
-mGBA) e já vem com os ajustes que a gente descobriu no caminho, para você não precisar abrir
+Por baixo ele usa emuladores libretro consagrados (bsnes, SwanStation, PCSX2, Mupen64Plus-Next,
+mGBA e PPSSPP) e já vem com os ajustes que a gente descobriu no caminho, para você não precisar abrir
 fórum nenhum.
 
 > O Arkan não vem com jogos e não baixa jogos comerciais. Use os seus.
@@ -97,7 +97,7 @@ mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
 - ⏯️ **Continuar de onde parou.** Saiu no meio da fase? O "Continuar" volta exatamente ali. Se
   algo der errado, o ponto anterior fica guardado.
 - 🖼️ **Capas e tempo de jogo.** As capas vêm sozinhas e ficam salvas para abrir sem internet.
-- ✨ **Imagem caprichada.** Resolução maior no PS1, N64 e PS2, widescreen no PS2 quando o jogo
+- ✨ **Imagem caprichada.** Resolução maior no PS1, N64, PS2 e PSP, widescreen no PS2 quando o jogo
   permite, imagem nítida, menos serrilhado, TV de tubo no SNES e tela de LCD no GBA.
 - 🛠️ **Ajustes por jogo.** Tem jogo que precisa de um jeitinho para rodar bem. O Arkan liga
   sozinho e mostra o porquê (dá para desligar). A lista mora em
@@ -121,11 +121,11 @@ mouse e teclado, e só no Mac. O Arkan junta o que eles têm separado:
    **Ajustes do Sistema › Privacidade e Segurança › Abrir Mesmo Assim**.
 3. Abra o Arkan, escolha a pasta onde estão seus jogos e pronto.
 
-Precisa de um Mac com Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro; os outros são
-baixados sozinhos no primeiro jogo de cada console.
+Precisa de um Mac com Apple Silicon. Os emuladores de PS2 e N64 já vêm dentro; os outros (PSP
+incluído) são baixados sozinhos no primeiro jogo de cada console.
 
 **PS1 e PS2 pedem a BIOS do console.** Deixe o arquivo numa das suas pastas de jogos (no PS1,
-algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozinho.
+algo como `SCPH1001.BIN`; no PS2, o `.bin` de 4 MB) e o Arkan acha e guarda sozinho. O PSP não precisa de BIOS.
 
 ### No Linux e no Windows
 
@@ -165,9 +165,9 @@ Tudo isso dá para trocar em **Ajustes › Controles**.
 
 Você vai precisar de [Rust](https://rustup.rs), Node 22 e Python 3, e mais:
 
-- **Mac:** Xcode Command Line Tools e Homebrew (o MoltenVK do PS2 vem dele).
+- **Mac:** Xcode Command Line Tools e Homebrew (o MoltenVK do PS2 e do PSP vem dele).
 - **Linux:** `sudo apt install libasound2-dev libudev-dev pkg-config curl unzip`, o Chrome ou
-  o Chromium (para a janela do hub) e um driver Vulkan para PS2 e N64 (`mesa-vulkan-drivers`
+  o Chromium (para a janela do hub) e um driver Vulkan para PS2, N64 e PSP (`mesa-vulkan-drivers`
   na maioria das placas).
 - **Windows:** [Git for Windows](https://gitforwindows.org) (os scripts rodam no Git Bash), o
   Rust com o Visual Studio Build Tools (o `rustup` oferece instalar) e o Edge ou o Chrome.

@@ -4,7 +4,7 @@ Registro das decisões tomadas antes do código, para consulta.
 
 ## Produto
 
-- **Consoles da v1:** SNES, PS1, PS2, N64 e GBA.
+- **Consoles da v1:** SNES, PS1, PS2, N64 e GBA. Depois veio o PSP (seção "PSP").
 - **Jogos:** o Arkan não baixa jogos comerciais. O usuário importa os próprios arquivos
   (identificados por hash contra as listas No-Intro e Redump) e o hub oferece um catálogo
   de homebrew liberado pelos autores.
@@ -110,7 +110,7 @@ Registro das decisões tomadas antes do código, para consulta.
 - **Controle:** lido no Rust (gilrs) e repassado à interface, porque o suporte a gamepad
   nas webviews (WebKitGTK principalmente) é instável. A interface tem um gerenciador de
   foco direcional próprio.
-- **Cores:** bsnes (SNES), SwanStation (PS1) e Mupen64Plus-Next (N64), GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
+- **Cores:** bsnes (SNES), SwanStation (PS1), Mupen64Plus-Next (N64) e PPSSPP (PSP), GPL; mGBA, MPL 2.0. Snes9x foi descartado por proibir
   uso comercial; DuckStation, por mudar para uma licença que restringe redistribuição.
 - **Abertura da BIOS do PS2:** o ParaLLEl PS2 pula a abertura (`pcsx2_fastboot`, ligado por
   padrão); o Arkan deixa assim e oferece "Abertura do PS2" (`ps2_bios_intro`, desligada). No
@@ -132,8 +132,9 @@ Registro das decisões tomadas antes do código, para consulta.
   - **User-Agent fixo:** `Arkan/<versão> (<SO>) <core>_libretro/<versão> rcheevos/<versão>`.
   - **Conta:** login com senha uma vez no hub; guardamos só usuário e token em
     `retroachievements.json` (criado já com 0600 e gravado via arquivo temporário + rename) na pasta de dados. Próximo passo: chaveiro do sistema.
-  - **Consoles:** SNES, PS1, N64, GBA e PS2, em modo casual. O console vem da extensão do
-    arquivo (nos discos .cue/.bin, do core: PS2 se for o ParaLLEl PS2).
+  - **Consoles:** SNES, PS1, N64, GBA, PS2 e PSP, em modo casual. O console vem da extensão do
+    arquivo (nos discos .cue/.bin, do core: PS2 se for o ParaLLEl PS2; .iso/.cso/.chd/.pbp
+    abertos pelo PPSSPP são PSP).
   - **Memória:** montada pelo `rc_libretro.c` da própria rcheevos (o mesmo código do
     RetroArch), a partir do mapa de memória do core (`SET_MEMORY_MAPS`) ou, sem mapa, dos
     blocos de `retro_get_memory_data`. Assim os endereços batem com os que os autores das
@@ -185,7 +186,7 @@ Registro das decisões tomadas antes do código, para consulta.
   guarda em `covers/` (nome do arquivo é um hash, nunca o nome do jogo). Capa inexistente fica
   marcada por um dia.
 - **Sincronização de saves:** por pasta, sem servidor nosso. O usuário aponta uma pasta que o
-  Dropbox/iCloud/Syncthing já sincroniza; o Arkan copia `saves/` e os memory cards do PS2 para
+  Dropbox/iCloud/Syncthing já sincroniza; o Arkan copia `saves/`, os saves do PSP e os memory cards do PS2 para
   `<pasta>/arkan/`. Ganha o arquivo mais novo (com 2 s de folga para relógios e sistemas de
   arquivos); o perdedor local vai para `sync-backup/<data>/`, nunca é apagado. Roda ao abrir o
   hub, antes de abrir um jogo e depois que ele fecha; nunca com jogo aberto.
@@ -463,7 +464,7 @@ quê (`sniff.rs`, `examine`, `scan_report`).
   "console que ainda não tem") e, se não for cartucho, o sistema de arquivos do disco. Dentro
   de zip e 7z vale o mesmo para a maior entrada com essas extensões.
 - **O disco diz o que é** (`disc::Kind`): `SYSTEM.CNF` decide PS1 ou PS2; os primeiros jogos de
-  PS1 só têm `PSX.EXE`; `UMD_DATA.BIN`/`PSP_GAME` é PSP; GameCube e Wii pelo número mágico do
+  PS1 só têm `PSX.EXE`; `UMD_DATA.BIN`/`PSP_GAME` é PSP (e vira jogo; ver "PSP"); GameCube e Wii pelo número mágico do
   cabeçalho. Um `.iso` que é ISO 9660 sem nada disso (instalador, backup) não vira "jogo de
   PS2". Disco ilegível fica com o que a extensão diz, como antes; só os de extensão genérica
   (`.bin`) não viram jogo no escuro.
@@ -585,3 +586,36 @@ A `zip` 2 tinha falhas de segurança (arquivo zip preparado podia sobrescrever a
 esgotar a memória ao extrair). O Arkan abre zips de jogos e dos downloads do Descobrir, então
 subiu para a 9.0.5 ou mais nova. Nela, ler o nome de um arquivo dentro do zip pode falhar
 (nome que não é texto válido); esses arquivos são ignorados, como os de extensão desconhecida.
+
+## PSP
+
+- **Core:** PPSSPP (GPL-2.0 ou posterior), baixado do buildbot do libretro no primeiro jogo, como
+  o mGBA. O build do buildbot para Mac (arm64), Linux e Windows (x86_64) já desenha com Vulkan
+  pelo contexto de GPU do Arkan, o mesmo caminho do PS2 (no Mac, MoltenVK): não precisou de
+  core compilado nem de OpenGL. Opções fixas: `ppsspp_backend=vulkan`, sem pulo de quadros.
+- **Arquivos do PPSSPP:** fontes, a imagem dos menus do sistema (`ppge_atlas.zim`) e a lista
+  de compatibilidade vêm do `PPSSPP.zip` do buildbot (assets do libretro), extraído em
+  `system/PPSSPP` junto com o core. O `ppge_atlas.zim` é gravado por último e marca que a
+  extração terminou. Não há BIOS: o PPSSPP faz o papel do sistema do aparelho.
+- **Resolução:** 1×–4× sobre 480×272 (`psp_resolution`, padrão 2×; o assistente sugere pela
+  altura da tela, até 4×). A janela usa 272 linhas como base. No Vulkan o PPSSPP só troca a
+  resolução ao reabrir o jogo.
+- **Formatos:** `.iso`, `.cso`, `.chd` e `.pbp` (soltos, em zip ou 7z). O console vem do
+  conteúdo: ISO com `PSP GAME` ou `PSP_GAME`/`UMD_DATA.BIN`; CSO (CISO v0/v1) lido por
+  blocos; PBP pelo `PARAM.SFO` (categoria `ME` é jogo de PS1 da loja e fica de fora). O
+  nome e o código (`ULUS-10041`) vêm do `PARAM.SFO`. CSO v2 e ZSO não são inspecionados.
+  O CHD só diz "DVD": é PSP se uma das três pastas acima tiver "psp" ou "PlayStation Portable"
+  no nome; senão continua PS2, como antes.
+- **Homebrew (`EBOOT.PBP`):** todos se chamam `EBOOT.PBP`, então o nome no hub e o do save
+  (Continuar) vêm do título do `PARAM.SFO` (`arkan-run --stem`). O PPSSPP trata um caminho
+  com `PSP/GAME/` como se estivesse no cartão de memória e não acha o jogo; o Arkan abre por
+  um atalho para a pasta em `cache/psp-boot/` (link simbólico no macOS/Linux; no Windows,
+  link físico ou cópia). Homebrew dentro de zip é extraído só com o arquivo maior: os que
+  dependem de outros arquivos na pasta precisam estar soltos.
+- **Saves:** o cartão de memória do PPSSPP é `saves/PSP/`. A sincronização leva só
+  `saves/PSP/SAVEDATA` (os saves de verdade); o cache de shaders, os estados internos e o
+  resto ficam em cada máquina. O save state tem ~80 MB.
+- **Conquistas:** RetroAchievements pelo `rc_hash` do PSP: `.iso` e `.pbp` funcionam; `.cso`
+  e `.chd` não têm hash na rcheevos e ficam com aviso. A memória vem do bloco de 64 MB que o
+  PPSSPP expõe (sem mapa de memória).
+- **Controle:** modo com analógico (`DualAnalog`): o analógico esquerdo é o do PSP.

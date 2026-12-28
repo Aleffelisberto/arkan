@@ -36,6 +36,7 @@ USO:
 OPÇÕES:
   --core <arquivo>    core libretro (.dylib / .so / .dll)
   --rom <arquivo>     jogo a carregar (sem ele, o core sobe sozinho se aceitar: ex. BIOS do PS2)
+  --stem <nome>       nome dos saves e ajustes do jogo [padrão: o nome do arquivo, sem extensão]
   --data <pasta>      pasta de dados (BIOS, saves, states) [padrão: arkan-data]
   --scale <n>         tamanho inicial da janela em múltiplos da resolução [padrão: video.json ou 3]
   --probe             só mostra nome, versão e extensões do core
@@ -58,6 +59,8 @@ TECLAS:
 struct Args {
     core: PathBuf,
     rom: Option<PathBuf>,
+    /// Nome dos saves, quando não é o do arquivo (o hub manda no `EBOOT.PBP` do PSP).
+    stem: Option<String>,
     data: PathBuf,
     scale: Option<u32>,
     probe: bool,
@@ -172,6 +175,7 @@ fn parse_args() -> Result<Args> {
         probe: a.contains("--probe"),
         core: a.value_from_os_str("--core", |s| Ok::<_, std::convert::Infallible>(PathBuf::from(s)))?,
         rom: a.opt_value_from_os_str("--rom", |s| Ok::<_, std::convert::Infallible>(PathBuf::from(s)))?,
+        stem: a.opt_value_from_str("--stem")?,
         data: a
             .opt_value_from_os_str("--data", |s| Ok::<_, std::convert::Infallible>(PathBuf::from(s)))?
             .unwrap_or_else(|| PathBuf::from("arkan-data")),
@@ -239,9 +243,18 @@ fn main() -> Result<()> {
         None => None,
     };
     let core_file = args.core.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let stem = match &rom {
-        Some(r) => r.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into()),
-        None => "BIOS".into(),
+    // PSP: um EBOOT.PBP dentro de PSP/GAME não abre no PPSSPP por esse caminho (ver psp_boot_path)
+    let rom = match rom {
+        Some(r) if console_of(&core_file) == Some(Console::Psp) => {
+            Some(arkan_library::psp_boot_path(&r, &args.data.join("cache")).context("não foi possível preparar o jogo de PSP")?)
+        }
+        r => r,
+    };
+    let stem = match (&args.stem, &rom) {
+        // só um nome de arquivo: nada de pastas no meio
+        (Some(s), _) if !s.contains(['/', '\\']) && !s.trim_matches('.').is_empty() => s.clone(),
+        (_, Some(r)) => r.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "jogo".into()),
+        (_, None) => "BIOS".into(),
     };
     // Ajustes só deste jogo (hub ou menu do jogo), por cima dos gerais.
     let game = arkan_library::GameSettings::load(&args.data, &stem);
@@ -256,7 +269,7 @@ fn main() -> Result<()> {
     // Ajuste de compatibilidade da lista do Arkan (compat/jogos.toml): pelo código do disco ou
     // pelo nome. O jogador pode desligá-lo neste jogo (menu do jogo ou hub).
     let serial = match console {
-        Some(Console::Ps1 | Console::Ps2) => rom.as_deref().and_then(arkan_library::disc_serial),
+        Some(Console::Ps1 | Console::Ps2 | Console::Psp) => rom.as_deref().and_then(arkan_library::disc_serial),
         _ => None,
     };
     let fix = console.and_then(|c| arkan_library::compat::find(c, serial.as_deref(), &stem));
@@ -292,6 +305,10 @@ fn main() -> Result<()> {
             options.retain(|(ok, _)| ok != k);
             options.push((k.into(), v));
         }
+    }
+    if console == Some(Console::Psp) && core_file.contains("ppsspp") {
+        // o PSP desenha 480×272; o core aceita qualquer múltiplo e só aplica ao carregar
+        options.push(("ppsspp_internal_resolution".into(), format!("{}x{}", 480 * res, 272 * res)));
     }
     if console == Some(Console::Gba) && core_file.contains("mgba") {
         options.push(("mgba_color_correction".into(), gba_color(video.gba_color).into()));
@@ -439,6 +456,10 @@ fn core_options(core_file: &str) -> &'static [(&'static str, &'static str)] {
     } else if core_file.contains("pcsx2") {
         // ParaLLEl PS2: renderizador Vulkan do PCSX2 (no macOS, via MoltenVK)
         &[("pcsx2_renderer", "Vulkan")]
+    } else if core_file.contains("ppsspp") {
+        // PPSSPP: Vulkan (o "automático" também acaba nele, mas sem depender disso) e todos
+        // os quadros desenhados: pular quadros deixa o jogo travado quando o Mac aperta
+        &[("ppsspp_backend", "vulkan"), ("ppsspp_frameskip", "0"), ("ppsspp_auto_frameskip", "disabled")]
     } else {
         &[]
     }
@@ -648,11 +669,11 @@ impl App {
         fix: Option<&'static arkan_library::compat::Fix>,
     ) -> Self {
         // N64: as setas e o analógico esquerdo controlam o analógico do console.
-        // PS2: analógicos e direcional separados (DualShock 2).
+        // PS2 e PSP: analógico e direcional separados, como nos aparelhos.
         let name = core.info().name.to_lowercase();
         let mode = if name.contains("n64") || name.contains("mupen") {
             input::Mode::Analog
-        } else if name.contains("ps2") || name.contains("pcsx2") {
+        } else if name.contains("ps2") || name.contains("pcsx2") || name.contains("ppsspp") {
             input::Mode::DualAnalog
         } else {
             input::Mode::Digital
@@ -696,7 +717,7 @@ impl App {
             next_sram_check: Instant::now() + SRAM_EVERY,
             stats: std::env::var_os("ARKAN_FPS").map(|_| Stats::new()),
             console: console_of(&name),
-            is_3d: ["ps2", "pcsx2", "swanstation", "duckstation", "beetle psx", "mednafen psx", "n64", "mupen"].iter().any(|k| name.contains(k)),
+            is_3d: ["ps2", "pcsx2", "swanstation", "duckstation", "beetle psx", "mednafen psx", "n64", "mupen", "ppsspp"].iter().any(|k| name.contains(k)),
             game,
             fix,
             restart: false,
@@ -1695,8 +1716,15 @@ impl ApplicationHandler for App {
         }
         let g = self.core.av().geometry;
         // A escala vale sobre a altura "de TV" (~240 linhas): N64 e PS1 declaram 480
-        // linhas mesmo quando o jogo usa 240, e a janela ficaria gigante.
-        let lines = if g.base_height > 300 { g.base_height / 2 } else { g.base_height };
+        // linhas mesmo quando o jogo usa 240, e a janela ficaria gigante. O PSP declara a
+        // resolução interna (até 4× 272): vale a tela do aparelho.
+        let lines = if self.console == Some(Console::Psp) {
+            272
+        } else if g.base_height > 300 {
+            g.base_height / 2
+        } else {
+            g.base_height
+        };
         let h = (lines * self.video.scale) as f64;
         let w = (h * g.aspect() as f64).round();
         let mut attrs = Window::default_attributes()
@@ -1926,6 +1954,10 @@ fn resolution_label(c: Console, r: u32) -> &'static str {
         (Console::Ps2, 2) => "2× · ~900p",
         (Console::Ps2, _) => "nativa · 448p",
         (Console::N64, 4) => "4× · 960p, pesado",
+        (Console::Psp, 4) => "4× · 1088p",
+        (Console::Psp, 3) => "3× · 816p",
+        (Console::Psp, 2) => "2× · 544p",
+        (Console::Psp, _) => "nativa · 272p",
         (_, 5) => "5× · acima de 1080p",
         (_, 4) => "4× · ~960p",
         (_, 3) => "3× · 720p",
@@ -1954,7 +1986,9 @@ fn gba_color(on: bool) -> &'static str {
 fn console_of(core: &str) -> Option<Console> {
     let n = core.to_lowercase();
     let has = |ks: &[&str]| ks.iter().any(|k| n.contains(k));
-    if has(&["pcsx2", "ps2"]) {
+    if has(&["ppsspp", "psp"]) {
+        Some(Console::Psp)
+    } else if has(&["pcsx2", "ps2"]) {
         Some(Console::Ps2)
     } else if has(&["swanstation", "duckstation", "psx"]) {
         Some(Console::Ps1)

@@ -67,12 +67,14 @@ impl GameSettings {
 ///   demais no M1), mas é aceito se vier do arquivo.
 /// - PS1 (SwanStation): qualquer inteiro; 3× é ~720p e 5× passa de 1080p.
 /// - N64 (Mupen64Plus-Next, paraLLEl-RDP): 2× é 480p; 4× fica abaixo de 60 fps no M1.
+/// - PSP (PPSSPP): qualquer inteiro até 10; 2× é 544p, 4× passa de 1080p (1088).
 pub fn resolution_steps(console: crate::Console) -> &'static [u32] {
     use crate::Console::*;
     match console {
         Ps2 => &[1, 2, 4],
         Ps1 => &[1, 2, 3, 4, 5],
         N64 => &[1, 2, 4],
+        Psp => &[1, 2, 3, 4],
         _ => &[],
     }
 }
@@ -127,5 +129,8 @@ mod tests {
         assert_eq!(next_resolution(Ps2, 8), 1);
         assert_eq!(next_resolution(Ps1, 3), 4);
         assert_eq!(next_resolution(Ps1, 5), 1);
+        assert_eq!(normalize_resolution(Psp, 3), 3);
+        assert_eq!(normalize_resolution(Psp, 9), 4);
+        assert_eq!(next_resolution(Psp, 4), 1);
     }
 }

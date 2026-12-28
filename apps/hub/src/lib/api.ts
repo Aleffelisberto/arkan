@@ -1,6 +1,6 @@
 // Cliente das rotas do arkan-hub (servidor local em 127.0.0.1), no app do Mac e no navegador.
 
-export type Console = 'SNES' | 'PS1' | 'PS2' | 'N64' | 'GBA'
+export type Console = 'SNES' | 'PS1' | 'PS2' | 'N64' | 'GBA' | 'PSP'
 
 export interface Game {
   id: string
@@ -143,6 +143,8 @@ export interface Video {
   ps1_resolution: number
   /** resolução interna do N64: 1 (nativa, software), 2 ou 4; acima de 1 desenha pela GPU */
   n64_resolution: number
+  /** resolução interna do PSP: 1 (nativa, 272 linhas) a 4; sempre pela GPU */
+  psp_resolution: number
   /** consoles 3D: redimensiona com bicúbico nítido em vez de repetir o pixel */
   sharp_3d: boolean
   /** como o SNES e o GBA chegam à tela; crt só no SNES, lcd só no GBA */

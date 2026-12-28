@@ -70,8 +70,9 @@ fn with_entry<T>(path: &Path, name: &str, mut f: impl FnMut(&mut dyn Read) -> Op
 fn peek_disc(path: &Path, list: &[(String, u64, u32)], entry: &str) -> disc::Kind {
     let image = |name: &str| with_entry(path, name, |rd| Some(disc::kind(disc::Prefix::new(rd, DISC_PEEK)))).unwrap_or(disc::Kind::Unknown);
     match ext_of_name(entry).as_str() {
-        "iso" | "bin" | "img" | "mdf" | "rom" => image(entry),
-        "chd" => with_entry(path, entry, |rd| disc::chd_from(disc::Prefix::new(rd, DISC_PEEK))).map(disc::Kind::Ps).unwrap_or(disc::Kind::Unknown),
+        // .cso e .pbp: o `kind` reconhece pelo cabeçalho
+        "iso" | "cso" | "pbp" | "bin" | "img" | "mdf" | "rom" => image(entry),
+        "chd" => with_entry(path, entry, |rd| Some(disc::chd_kind(disc::Prefix::new(rd, DISC_PEEK), path))).unwrap_or(disc::Kind::Unknown),
         "cue" => {
             let Some(text) = with_entry(path, entry, |rd| {
                 let mut s = String::new();
@@ -89,18 +90,27 @@ fn peek_disc(path: &Path, list: &[(String, u64, u32)], entry: &str) -> disc::Kin
     }
 }
 
-/// Disco de PlayStation dentro do 7z: o id é o serial (PS2) ou o CRC da maior entrada.
+/// Disco de PlayStation dentro do 7z: o id é o serial (PS2, PSP) ou o CRC da maior entrada.
 fn disc_game(path: &Path, list: &[(String, u64, u32)], i: usize, console: Console) -> Result<Option<Game>> {
     let (inner, _, crc) = list[i].clone();
+    let total = list.iter().map(|(_, s, _)| *s).fold(0u64, u64::saturating_add);
+    let best = list.iter().max_by_key(|(_, s, _)| *s).map(|(_, _, c)| *c).unwrap_or(crc);
     let disc = match peek_disc(path, list, &inner) {
         disc::Kind::Ps(d) => Some(d),
+        disc::Kind::Psp(p) => {
+            let id = match p.serial.clone() {
+                Some(s) if !p.homebrew => s,
+                _ => format!("{best:08x}"),
+            };
+            let folder = Path::new(&inner).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let name = crate::psp_name(stem_of(&base_name(&inner)), &p, folder.as_deref());
+            return Ok(Some(make_game(id, &name, Console::Psp, path, Some(inner), total)));
+        }
         disc::Kind::Other(c) => return Err(Error::OtherConsole(c)),
         disc::Kind::NotGame => return Ok(None),
         disc::Kind::Unknown if sniff::AMBIGUOUS.contains(&ext_of_name(&inner).as_str()) => return Ok(None),
         disc::Kind::Unknown => None,
     };
-    let total = list.iter().map(|(_, s, _)| *s).fold(0u64, u64::saturating_add);
-    let best = list.iter().max_by_key(|(_, s, _)| *s).map(|(_, _, c)| *c).unwrap_or(crc);
     let console = crate::apply_disc(console, disc.as_ref());
     let id = match disc.and_then(|d| d.serial) {
         Some(serial) if console == Console::Ps2 => serial,
@@ -141,7 +151,7 @@ pub(crate) fn identify(path: &Path) -> Result<Option<Game>> {
     let Some((i, console)) = pick(&list) else { return by_content(path, &list) };
     let (inner, size, crc) = list[i].clone();
     let name = stem_of(&base_name(&inner)).to_string();
-    if matches!(console, Console::Ps1 | Console::Ps2) {
+    if matches!(console, Console::Ps1 | Console::Ps2 | Console::Psp) {
         return disc_game(path, &list, i, console);
     }
     // cartuchos: o CRC do próprio 7z; SNES com cabeçalho e N64 fora de ordem precisam ler

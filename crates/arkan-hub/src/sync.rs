@@ -11,8 +11,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Pastas sincronizadas: (dentro dos dados do Arkan, dentro da pasta de sync).
-const PAIRS: [(&str, &str); 2] = [("saves", "saves"), ("system/pcsx2/memcards", "ps2-memcards")];
+/// Pastas sincronizadas: (dentro dos dados do Arkan, dentro da pasta de sync, pasta de
+/// dentro que fica de fora). Do PSP vão só os saves do memory stick (`saves/PSP/SAVEDATA`,
+/// uma pasta por jogo); o resto de `saves/PSP` é cache de shaders e estados internos do
+/// PPSSPP, que não servem em outro computador.
+const PAIRS: [(&str, &str, Option<&str>); 3] = [
+    ("saves", "saves", Some("PSP")),
+    ("saves/PSP/SAVEDATA", "psp-savedata", None),
+    ("system/pcsx2/memcards", "ps2-memcards", None),
+];
 
 /// Diferença de horário abaixo da qual dois arquivos contam como iguais
 /// (sistemas de arquivos e programas de sync arredondam a data).
@@ -32,11 +39,11 @@ pub fn run(data: &Path, sync_dir: &Path) -> std::io::Result<Report> {
     }
     let mut report = Report::default();
     let stamp = humantime_stamp();
-    for (local, remote) in PAIRS {
+    for (local, remote, skip) in PAIRS {
         let local = data.join(local);
         let remote = sync_dir.join("arkan").join(remote);
-        let mut rels = files(&local);
-        rels.extend(files(&remote));
+        let mut rels = files(&local, skip);
+        rels.extend(files(&remote, skip));
         rels.sort();
         rels.dedup();
         for rel in rels {
@@ -75,9 +82,10 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     m.is_file().then(|| m.modified().ok()).flatten()
 }
 
-/// Caminhos relativos dos arquivos (até 3 níveis), sem temporários nem ocultos.
-fn files(root: &Path) -> Vec<PathBuf> {
-    fn walk(root: &Path, dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+/// Caminhos relativos dos arquivos (até 3 níveis), sem temporários nem ocultos, e sem a
+/// pasta `skip` da raiz.
+fn files(root: &Path, skip: Option<&str>) -> Vec<PathBuf> {
+    fn walk(root: &Path, dir: &Path, depth: u32, skip: Option<&str>, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -85,8 +93,11 @@ fn files(root: &Path) -> Vec<PathBuf> {
                 continue;
             }
             let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() && depth == 0 && skip == Some(name.as_str()) {
+                continue;
+            }
             if ft.is_dir() && depth < 3 {
-                walk(root, &e.path(), depth + 1, out);
+                walk(root, &e.path(), depth + 1, skip, out);
             } else if ft.is_file() {
                 if let Ok(rel) = e.path().strip_prefix(root) {
                     out.push(rel.to_path_buf());
@@ -95,7 +106,7 @@ fn files(root: &Path) -> Vec<PathBuf> {
         }
     }
     let mut out = vec![];
-    walk(root, root, 0, &mut out);
+    walk(root, root, 0, skip, &mut out);
     out
 }
 
@@ -164,6 +175,24 @@ mod tests {
         // segunda vez: nada muda
         let r = run(&data, &sync).unwrap();
         assert_eq!((r.pulled, r.pushed), (0, 0));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn psp_memory_stick_only() {
+        let root = std::env::temp_dir().join(format!("arkan-sync-psp-{}", std::process::id()));
+        let (data, sync) = (root.join("data"), root.join("sync"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(data.join("saves/PSP/SAVEDATA/ULUS10041DATA")).unwrap();
+        std::fs::create_dir_all(data.join("saves/PSP/SYSTEM/CACHE")).unwrap();
+        std::fs::create_dir_all(&sync).unwrap();
+        std::fs::write(data.join("saves/PSP/SAVEDATA/ULUS10041DATA/DATA.BIN"), b"save").unwrap();
+        std::fs::write(data.join("saves/PSP/SAVEDATA/ULUS10041DATA/PARAM.SFO"), b"sfo").unwrap();
+        std::fs::write(data.join("saves/PSP/SYSTEM/CACHE/x.vkshadercache"), b"cache").unwrap();
+        let r = run(&data, &sync).unwrap();
+        assert_eq!(r.pushed, 2);
+        assert_eq!(std::fs::read(sync.join("arkan/psp-savedata/ULUS10041DATA/DATA.BIN")).unwrap(), b"save");
+        assert!(!sync.join("arkan/saves/PSP").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

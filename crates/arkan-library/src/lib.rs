@@ -57,6 +57,8 @@ pub enum Console {
     Gba,
     #[serde(rename = "PS2")]
     Ps2,
+    #[serde(rename = "PSP")]
+    Psp,
 }
 
 impl Console {
@@ -67,7 +69,8 @@ impl Console {
             "cue" | "chd" | "pbp" => Some(Self::Ps1),
             "z64" | "n64" | "v64" => Some(Self::N64),
             "gba" => Some(Self::Gba),
-            // .cue e .chd também servem ao PS2: `identify` olha o disco para decidir
+            // .cue e .chd também servem ao PS2, e .iso, .cso, .chd e .pbp ao PSP: `identify`
+            // olha o disco para decidir
             "iso" | "cso" | "zso" => Some(Self::Ps2),
             _ => None,
         }
@@ -81,6 +84,7 @@ impl Console {
             Self::N64 => "Nintendo - Nintendo 64",
             Self::Gba => "Nintendo - Game Boy Advance",
             Self::Ps2 => "Sony - PlayStation 2",
+            Self::Psp => "Sony - PlayStation Portable",
         }
     }
 }
@@ -331,7 +335,7 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
             let Some(console) = Console::from_ext(&ext_of_name(&inner)) else { continue };
             let size = f.size();
             drop(f);
-            if matches!(console, Console::Ps1 | Console::Ps2) {
+            if matches!(console, Console::Ps1 | Console::Ps2 | Console::Psp) {
                 return disc_in_zip(&mut z, path, i, &inner, console);
             }
             if size > MAX_ROM {
@@ -355,14 +359,16 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
     // e traz o código do jogo (ex.: SLUS_209.46), que vira o id. E diz se nem é de
     // PlayStation: um .iso de instalador ou de PSP não vira "jogo de PS2".
     let kind = match ext.as_str() {
-        "iso" => disc::kind_of(path),
+        // o .cso e o .pbp são reconhecidos pelo cabeçalho dentro do `kind`
+        "iso" | "cso" => disc::kind_of(path),
+        "pbp" => disc::pbp_kind_of(path),
         "cue" => {
             if let Some(track) = disc::cue_track(path).filter(|t| !t.exists()) {
                 return Err(Error::MissingTrack(base_name(&track.to_string_lossy())));
             }
             disc::cue_kind(path)
         }
-        "chd" => disc::read_chd(path).map(disc::Kind::Ps).unwrap_or(disc::Kind::Unknown),
+        "chd" => std::fs::File::open(path).map(|f| disc::chd_kind(f, path)).unwrap_or(disc::Kind::Unknown),
         _ => disc::Kind::Unknown,
     };
     loose_game(path, console, kind)
@@ -372,6 +378,7 @@ pub fn identify(path: &Path) -> Result<Option<Game>> {
 fn loose_game(path: &Path, console: Console, kind: disc::Kind) -> Result<Option<Game>> {
     let disc = match kind {
         disc::Kind::Ps(d) => Some(d),
+        disc::Kind::Psp(p) => return psp_game(path, p),
         disc::Kind::Other(c) => return Err(Error::OtherConsole(c)),
         disc::Kind::NotGame => return Ok(None),
         disc::Kind::Unknown => None,
@@ -385,10 +392,49 @@ fn loose_game(path: &Path, console: Console, kind: disc::Kind) -> Result<Option<
         // Discos grandes: no PS2, o código do jogo (SLUS-20946); sem ele, e no PS1 (para não
         // mudar o id de quem já tem tempo de jogo salvo), o CRC do caminho.
         Console::Ps2 if disc.as_ref().is_some_and(|d| d.serial.is_some()) => disc.and_then(|d| d.serial).unwrap_or_default(),
-        Console::Ps1 | Console::Ps2 => format!("p{:08x}", crc32fast::hash(path.to_string_lossy().as_bytes())),
+        Console::Ps1 | Console::Ps2 | Console::Psp => format!("p{:08x}", crc32fast::hash(path.to_string_lossy().as_bytes())),
     };
     let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Some(make_game(id, stem_of(&fname), console, path, None, size)))
+}
+
+/// Jogo de PSP solto. O id é o código do disco (ULUS-10041), como no PS2; o homebrew usa
+/// todo o mesmo código do SDK, então ali vale o CRC do caminho.
+fn psp_game(path: &Path, p: disc::Psp) -> Result<Option<Game>> {
+    let size = std::fs::metadata(path)?.len();
+    let id = match &p.serial {
+        Some(s) if !p.homebrew => s.clone(),
+        _ => format!("p{:08x}", crc32fast::hash(path.to_string_lossy().as_bytes())),
+    };
+    let fname = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = psp_name(stem_of(&fname), &p, path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy()).as_deref());
+    Ok(Some(make_game(id, &name, Console::Psp, path, None, size)))
+}
+
+/// Nome de um jogo de PSP: o do arquivo, menos no `EBOOT.PBP` (homebrew e jogos da loja têm
+/// todos esse nome), que usa o TITLE do PARAM.SFO ou, sem ele, o nome da pasta.
+fn psp_name(stem: &str, p: &disc::Psp, folder: Option<&str>) -> String {
+    if !is_eboot(stem) {
+        return stem.to_string();
+    }
+    p.title.clone().or_else(|| folder.map(str::to_string)).unwrap_or_else(|| stem.to_string())
+}
+
+/// `EBOOT` (sem diferença de maiúsculas): o nome que todo executável de PSP tem.
+pub fn is_eboot(stem: &str) -> bool {
+    stem.eq_ignore_ascii_case("eboot")
+}
+
+/// Nome dos saves de um jogo (`saves/<nome>.auto.state`, `games/<nome>.json`): o do arquivo
+/// sem extensão. No `EBOOT.PBP` de PSP seria o mesmo para todo homebrew, então vale o nome do
+/// jogo, sem os caracteres que não podem ir num nome de arquivo.
+pub fn save_stem(file_stem: &str, title: &str) -> String {
+    if !is_eboot(file_stem) {
+        return file_stem.to_string();
+    }
+    let s: String = title.chars().map(|c| if "/\\:*?\"<>|\0".contains(c) { '_' } else { c }).collect();
+    let s = s.trim().trim_matches('.').to_string();
+    if s.is_empty() { file_stem.to_string() } else { s }
 }
 
 /// `.bin`, `.img`, `.mdf`, `.rom`: a extensão não diz o console. Cartucho pelo cabeçalho;
@@ -401,23 +447,29 @@ fn loose_by_content(path: &Path) -> Result<Option<Game>> {
         Some(sniff::Cart::Other(c)) => Err(Error::OtherConsole(c)),
         None => match disc::kind_of(path) {
             // disco de PlayStation: o .bin solto é quase sempre PS1 (o SYSTEM.CNF confirma)
-            k @ disc::Kind::Ps(_) => loose_game(path, Console::Ps1, k),
+            k @ (disc::Kind::Ps(_) | disc::Kind::Psp(_)) => loose_game(path, Console::Ps1, k),
             disc::Kind::Other(c) => Err(Error::OtherConsole(c)),
             _ => Ok(None),
         },
     }
 }
 
-/// Código do disco (ex.: "SLUS-20743") de uma imagem .iso, .cue ou .chd já no disco.
+/// Código do disco (ex.: "SLUS-20743", "ULUS-10041") de uma imagem .iso, .cso, .pbp, .cue
+/// ou .chd já no disco.
 pub fn disc_serial(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
-    let disc = match ext.as_str() {
-        "iso" => disc::read_iso(path),
-        "cue" => disc::read_cue(path),
-        "chd" => disc::read_chd(path),
-        _ => None,
+    let kind = match ext.as_str() {
+        "iso" | "cso" => disc::kind_of(path),
+        "pbp" => disc::pbp_kind_of(path),
+        "cue" => return disc::read_cue(path).and_then(|d| d.serial),
+        "chd" => return disc::read_chd(path).and_then(|d| d.serial),
+        _ => return None,
     };
-    disc.and_then(|d| d.serial)
+    match kind {
+        disc::Kind::Ps(d) => d.serial,
+        disc::Kind::Psp(p) => p.serial,
+        _ => None,
+    }
 }
 
 /// Disco de PlayStation dentro de um .zip (.cue + .bin, .iso, .chd). O mesmo formato serve
@@ -439,8 +491,17 @@ fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &s
             best = (f.size(), f.crc32());
         }
     }
-    let disc = match peek_disc_in_zip(z, idx, entry) {
+    let disc = match peek_disc_in_zip(z, path, idx, entry) {
         disc::Kind::Ps(d) => Some(d),
+        disc::Kind::Psp(p) => {
+            let id = match p.serial.clone() {
+                Some(s) if !p.homebrew => s,
+                _ => format!("{:08x}", best.1),
+            };
+            let folder = Path::new(entry).parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+            let name = psp_name(stem_of(&base_name(entry)), &p, folder.as_deref());
+            return Ok(Some(make_game(id, &name, Console::Psp, path, Some(entry.to_string()), total)));
+        }
         disc::Kind::Other(c) => return Err(Error::OtherConsole(c)),
         disc::Kind::NotGame => return Ok(None),
         // sem dar para ler: um .bin de extensão genérica não vira jogo no escuro
@@ -457,19 +518,18 @@ fn disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &s
 
 /// SYSTEM.CNF de um disco dentro do zip, lendo no máximo `DISC_PEEK` bytes da entrada.
 /// Qualquer erro vira `None` (fica a extensão): um zip estranho não some da biblioteca.
-fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, idx: usize, entry: &str) -> disc::Kind {
+fn peek_disc_in_zip(z: &mut zip::ZipArchive<File>, path: &Path, idx: usize, entry: &str) -> disc::Kind {
     let unknown = disc::Kind::Unknown;
     match ext_of_name(entry).as_str() {
-        "iso" | "bin" | "img" | "mdf" | "rom" => match z.by_index(idx) {
+        // .cso e .pbp: o `kind` reconhece pelo cabeçalho
+        "iso" | "cso" | "pbp" | "bin" | "img" | "mdf" | "rom" => match z.by_index(idx) {
             Ok(f) => disc::kind(disc::Prefix::new(f, DISC_PEEK)),
             Err(_) => unknown,
         },
-        "chd" => z
-            .by_index(idx)
-            .ok()
-            .and_then(|f| disc::chd_from(disc::Prefix::new(f, DISC_PEEK)))
-            .map(disc::Kind::Ps)
-            .unwrap_or(unknown),
+        "chd" => match z.by_index(idx) {
+            Ok(f) => disc::chd_kind(disc::Prefix::new(f, DISC_PEEK), path),
+            Err(_) => unknown,
+        },
         "cue" => {
             let mut text = String::new();
             let Ok(f) = z.by_index(idx) else { return unknown };
@@ -622,7 +682,7 @@ pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
         match Console::from_ext(&ext_of_name(&base)) {
             // mesmo critério do `identify`, para os dois escolherem a mesma entrada
             Some(Console::Snes | Console::N64 | Console::Gba) if size > MAX_ROM => continue,
-            Some(Console::Snes | Console::N64 | Console::Gba | Console::Ps2) => {}
+            Some(Console::Snes | Console::N64 | Console::Gba | Console::Ps2 | Console::Psp) => {}
             // .cue/.chd: disco de várias faixas, extrai tudo junto
             Some(Console::Ps1) => return extract_all(&mut z, cache_dir, &base),
             None => continue,
@@ -650,6 +710,57 @@ pub fn materialize(path: &Path, cache_dir: &Path) -> Result<PathBuf> {
         extract_to(&mut z.by_index(i)?, &dir, &base)?;
     }
     Ok(out)
+}
+
+/// O PPSSPP trata um `EBOOT.PBP` dentro de `.../PSP/GAME/<jogo>/` como se estivesse no memory
+/// stick dele e procura o jogo em `ms0:/PSP/GAME/<jogo>`, que não existe (o memory stick do
+/// core é a pasta de saves do Arkan): o jogo não abre. É assim que homebrew e jogos da loja
+/// costumam vir, copiados do memory stick. O core recebe a mesma pasta por um caminho sem
+/// `PSP/GAME` em `cache_dir`: um link para a pasta (macOS e Linux) ou, no Windows, onde link
+/// de pasta pede permissão de administrador, uma cópia feita de links para os arquivos (ou
+/// cópia de verdade, se a pasta estiver em outro disco). Os arquivos ao lado do EBOOT, que
+/// muito homebrew lê, continuam lá.
+pub fn psp_boot_path(rom: &Path, cache_dir: &Path) -> io::Result<PathBuf> {
+    let Some(dir) = rom.parent() else { return Ok(rom.to_path_buf()) };
+    let names: Vec<String> = dir.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    if !names.windows(2).any(|w| w[0] == "psp" && w[1] == "game") {
+        return Ok(rom.to_path_buf());
+    }
+    let (Some(folder), Some(file)) = (dir.file_name(), rom.file_name()) else { return Ok(rom.to_path_buf()) };
+    let base = cache_dir.join(format!("psp-{:08x}", crc32fast::hash(dir.to_string_lossy().as_bytes())));
+    std::fs::create_dir_all(&base)?;
+    let link = base.join(folder);
+    mirror_dir(dir, &link)?;
+    Ok(link.join(file))
+}
+
+#[cfg(unix)]
+fn mirror_dir(dir: &Path, link: &Path) -> io::Result<()> {
+    if std::fs::read_link(link).is_ok_and(|t| t == dir) {
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(link).is_ok() {
+        std::fs::remove_file(link).or_else(|_| std::fs::remove_dir_all(link))?;
+    }
+    std::os::unix::fs::symlink(dir, link)
+}
+
+#[cfg(not(unix))]
+fn mirror_dir(dir: &Path, link: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(link)?;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let (from, to) = (e.path(), link.join(e.file_name()));
+        let meta = e.metadata()?;
+        if meta.is_dir() {
+            mirror_dir(&from, &to)?;
+        } else if !to.metadata().is_ok_and(|m| m.len() == meta.len()) {
+            let _ = std::fs::remove_file(&to);
+            if std::fs::hard_link(&from, &to).is_err() {
+                std::fs::copy(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Extrai para `dir/base` via um temporário com nome próprio (`.<base>.<pid>.part`):
@@ -982,9 +1093,7 @@ mod tests {
     #[test]
     fn explains_what_was_left_out() {
         let dir = test_dir("motivos");
-        // PSP e GameCube: console que ainda não tem
-        std::fs::write(dir.join("Psp.iso"), disc::tests::iso_with("UMD_DATA.BIN", "x", 2048, 0)).unwrap();
-        assert!(skipped_reason(&dir.join("Psp.iso")).contains("PSP"));
+        // GameCube: console que ainda não tem
         let mut gc = vec![0u8; 0x8000];
         gc[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
         std::fs::write(dir.join("Cubo.iso"), &gc).unwrap();
@@ -1010,8 +1119,107 @@ mod tests {
         std::fs::remove_file(dir.join("cheio.zip")).unwrap();
         let (games, skipped) = scan_report(std::slice::from_ref(&dir));
         assert!(games.is_empty());
-        assert_eq!(skipped.len(), 7);
+        assert_eq!(skipped.len(), 6);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn psp_loose_files() {
+        let dir = test_dir("portatil");
+        let sfo = disc::tests::sfo(&[("CATEGORY", "UG"), ("DISC_ID", "ULUS10041"), ("TITLE", "Jogo de Teste")]);
+        let umd = disc::tests::umd(Some(&sfo), "ULUS-10041|0001", true);
+        std::fs::write(dir.join("Jogo de Teste (USA).iso"), &umd).unwrap();
+        std::fs::write(dir.join("Jogo de Teste (Europe).cso"), disc::tests::cso(&umd)).unwrap();
+        let g = identify(&dir.join("Jogo de Teste (USA).iso")).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str(), g.title.as_str()), (Console::Psp, "ULUS-10041", "Jogo de Teste"));
+        assert_eq!(g.console.thumbnails_system(), "Sony - PlayStation Portable");
+        let g = identify(&dir.join("Jogo de Teste (Europe).cso")).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str()), (Console::Psp, "ULUS-10041"));
+        assert_eq!(disc_serial(&dir.join("Jogo de Teste (Europe).cso")).as_deref(), Some("ULUS-10041"));
+        // homebrew em EBOOT.PBP: nome do PARAM.SFO e id pelo caminho (o código é o mesmo do SDK)
+        std::fs::create_dir_all(dir.join("PSP/GAME/cubo")).unwrap();
+        let hb = disc::tests::pbp(&disc::tests::sfo(&[("CATEGORY", "MG"), ("DISC_ID", "UCJS10041"), ("TITLE", "Cubo Girando")]));
+        std::fs::write(dir.join("PSP/GAME/cubo/EBOOT.PBP"), &hb).unwrap();
+        let g = identify(&dir.join("PSP/GAME/cubo/EBOOT.PBP")).unwrap().unwrap();
+        assert_eq!((g.console, g.title.as_str()), (Console::Psp, "Cubo Girando"));
+        assert!(g.id.starts_with('p'));
+        // sem TITLE, o nome da pasta
+        std::fs::create_dir_all(dir.join("PSP/GAME/Outro")).unwrap();
+        std::fs::write(dir.join("PSP/GAME/Outro/EBOOT.PBP"), disc::tests::pbp(&disc::tests::sfo(&[("CATEGORY", "MG")]))).unwrap();
+        assert_eq!(identify(&dir.join("PSP/GAME/Outro/EBOOT.PBP")).unwrap().unwrap().title, "Outro");
+        // .pbp de PS1 (categoria ME) continua PS1
+        let me = disc::tests::pbp(&disc::tests::sfo(&[("CATEGORY", "ME"), ("DISC_ID", "SLUS00067"), ("TITLE", "Velho")]));
+        std::fs::write(dir.join("Velho (USA).pbp"), &me).unwrap();
+        assert_eq!(identify(&dir.join("Velho (USA).pbp")).unwrap().unwrap().console, Console::Ps1);
+        // .chd de DVD: PSP numa pasta "PSP", PS2 fora dela; CD é PS1
+        std::fs::create_dir_all(dir.join("psp")).unwrap();
+        std::fs::write(dir.join("psp/Portatil.chd"), disc::tests::chd(b"DVD ")).unwrap();
+        std::fs::write(dir.join("Grande.chd"), disc::tests::chd(b"DVD ")).unwrap();
+        std::fs::write(dir.join("Cd.chd"), disc::tests::chd(b"CHT2")).unwrap();
+        assert_eq!(identify(&dir.join("psp/Portatil.chd")).unwrap().unwrap().console, Console::Psp);
+        assert_eq!(identify(&dir.join("Grande.chd")).unwrap().unwrap().console, Console::Ps2);
+        assert_eq!(identify(&dir.join("Cd.chd")).unwrap().unwrap().console, Console::Ps1);
+        // .bin solto que é um UMD
+        std::fs::write(dir.join("umd.bin"), &umd).unwrap();
+        assert_eq!(identify(&dir.join("umd.bin")).unwrap().unwrap().console, Console::Psp);
+        // a busca acha tudo (o .iso e o .cso do mesmo jogo são o mesmo id)
+        let games = scan(std::slice::from_ref(&dir));
+        assert_eq!(games.iter().filter(|g| g.console == Console::Psp).count(), 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn psp_in_archives() {
+        let dir = test_dir("portatil-zip");
+        let sfo = disc::tests::sfo(&[("CATEGORY", "UG"), ("DISC_ID", "ULJM05000"), ("TITLE", "Zipado")]);
+        let umd = disc::tests::umd(Some(&sfo), "ULJM-05000|0001", true);
+        write_zip(&dir.join("Zipado (Japan).zip"), &[("Zipado (Japan).iso", &umd)]);
+        let g = identify(&dir.join("Zipado (Japan).zip")).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str()), (Console::Psp, "ULJM-05000"));
+        assert_eq!(std::fs::read(materialize(&dir.join("Zipado (Japan).zip"), &dir.join("cache")).unwrap()).unwrap(), umd);
+        write_zip(&dir.join("Cso.zip"), &[("Cso (Japan).cso", &disc::tests::cso(&umd))]);
+        assert_eq!(identify(&dir.join("Cso.zip")).unwrap().unwrap().console, Console::Psp);
+        // homebrew zipado com a pasta: nome do PARAM.SFO
+        let hb = disc::tests::pbp(&disc::tests::sfo(&[("CATEGORY", "MG"), ("TITLE", "Joguinho")]));
+        write_zip(&dir.join("joguinho.zip"), &[("PSP/GAME/Joguinho/EBOOT.PBP", &hb), ("PSP/GAME/Joguinho/leia.txt", b"oi")]);
+        let g = identify(&dir.join("joguinho.zip")).unwrap().unwrap();
+        assert_eq!((g.console, g.title.as_str()), (Console::Psp, "Joguinho"));
+        // e no 7z
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("Sete (USA).cso"), disc::tests::cso(&umd)).unwrap();
+        sevenz_rust2::compress_to_path(&src, dir.join("Sete (USA).7z")).unwrap();
+        let g = identify(&dir.join("Sete (USA).7z")).unwrap().unwrap();
+        assert_eq!((g.console, g.id.as_str(), g.title.as_str()), (Console::Psp, "ULJM-05000", "Sete"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn psp_eboot_outside_psp_game() {
+        let dir = test_dir("eboot-caminho");
+        let game = dir.join("cartao/PSP/GAME/Cubo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("EBOOT.PBP"), b"pbp").unwrap();
+        std::fs::write(game.join("dados.bin"), b"dados").unwrap();
+        let cache = dir.join("cache");
+        let p = psp_boot_path(&game.join("EBOOT.PBP"), &cache).unwrap();
+        assert!(p.starts_with(&cache) && p.ends_with("Cubo/EBOOT.PBP"));
+        assert!(!p.to_string_lossy().to_lowercase().contains("psp/game"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"pbp");
+        assert_eq!(std::fs::read(p.with_file_name("dados.bin")).unwrap(), b"dados");
+        // de novo: reaproveita
+        assert_eq!(psp_boot_path(&game.join("EBOOT.PBP"), &cache).unwrap(), p);
+        // fora de PSP/GAME, o próprio arquivo
+        std::fs::write(dir.join("solto.pbp"), b"x").unwrap();
+        assert_eq!(psp_boot_path(&dir.join("solto.pbp"), &cache).unwrap(), dir.join("solto.pbp"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn eboot_save_stem() {
+        assert_eq!(save_stem("Jogo (USA)", "Outro"), "Jogo (USA)");
+        assert_eq!(save_stem("EBOOT", "Cubo: o Retorno"), "Cubo_ o Retorno");
+        assert_eq!(save_stem("eboot", "../.."), "_");
     }
 
     #[cfg(unix)]
@@ -1090,7 +1298,10 @@ pub struct Video {
     /// Resolução interna do N64 (1, 2 ou 4×). Acima de 1×, o RDP desenha pela GPU
     /// (paraLLEl-RDP, Vulkan); em 1×, pelo Angrylion, por software.
     pub n64_resolution: u32,
-    /// Consoles 3D (PS1, N64, PS2): redimensiona com bicúbico nítido em vez de repetir o
+    /// Resolução interna do PSP (1 a 4×). O PSP desenha sempre pela GPU (Vulkan); a nativa
+    /// (272 linhas) fica borrada numa TV, e 2× é leve até num M1, por isso é o padrão.
+    pub psp_resolution: u32,
+    /// Consoles 3D (PS1, N64, PS2, PSP): redimensiona com bicúbico nítido em vez de repetir o
     /// pixel. Os 2D (SNES, GBA) ficam sempre com o pixel cru.
     pub sharp_3d: bool,
     /// Filtro do SNES: pixel cru, suave ou TV de tubo.
@@ -1100,7 +1311,7 @@ pub struct Video {
     /// GBA: cores como na tela do aparelho (menos saturadas e mais escuras que as do jogo
     /// cru, que foram pensadas para ela). Opção do mGBA.
     pub gba_color: bool,
-    /// Pós-processamento dos consoles 3D (PS1, N64, PS2), feito pelo Arkan antes de esticar.
+    /// Pós-processamento dos consoles 3D (PS1, N64, PS2, PSP), feito pelo Arkan antes de esticar.
     pub postfx: PostFx,
     /// PS2: filtro anisotrópico 16× e blending de precisão alta (opções do core).
     pub ps2_enhanced: bool,
@@ -1130,6 +1341,7 @@ impl Default for Video {
             ps2_resolution: 1,
             ps1_resolution: 1,
             n64_resolution: 1,
+            psp_resolution: 2,
             sharp_3d: true,
             snes_filter: Filter2d::Smooth,
             gba_filter: Filter2d::Smooth,
@@ -1226,6 +1438,7 @@ impl Video {
                 v.ps2_resolution = game_settings::normalize_resolution(Console::Ps2, v.ps2_resolution);
                 v.ps1_resolution = game_settings::normalize_resolution(Console::Ps1, v.ps1_resolution);
                 v.n64_resolution = game_settings::normalize_resolution(Console::N64, v.n64_resolution);
+                v.psp_resolution = game_settings::normalize_resolution(Console::Psp, v.psp_resolution);
                 v
             })
             .unwrap_or_default()
@@ -1237,6 +1450,7 @@ impl Video {
             Console::Ps2 => self.ps2_resolution,
             Console::Ps1 => self.ps1_resolution,
             Console::N64 => self.n64_resolution,
+            Console::Psp => self.psp_resolution,
             _ => 1,
         }
     }
@@ -1248,6 +1462,7 @@ impl Video {
             Console::Ps2 => self.ps2_resolution = r,
             Console::Ps1 => self.ps1_resolution = r,
             Console::N64 => self.n64_resolution = r,
+            Console::Psp => self.psp_resolution = r,
             _ => return false,
         }
         true

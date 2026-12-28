@@ -4,7 +4,7 @@
 //
 // Só datas conferidas, sempre com o país: lançamentos mudam de data de uma região para outra.
 
-export type Con = 'SNES' | 'N64' | 'GBA' | 'PS1' | 'PS2'
+export type Con = 'SNES' | 'N64' | 'GBA' | 'PS1' | 'PS2' | 'PSP'
 
 type Dated = { d: number; m: number; y: number; con: Con; t: string }
 
@@ -33,6 +33,8 @@ const DATED: Dated[] = [
   { d: 14, m: 2, y: 2003, con: 'GBA', t: 'o Game Boy Advance SP, o de abrir e fechar com tela iluminada, chegava ao Japão.' },
   { d: 21, m: 11, y: 2002, con: 'GBA', t: 'saíam no Japão Pokémon Ruby e Sapphire.' },
   { d: 29, m: 1, y: 2004, con: 'GBA', t: 'saíam no Japão Pokémon FireRed e LeafGreen.' },
+  { d: 12, m: 12, y: 2004, con: 'PSP', t: 'o PSP, o primeiro portátil da Sony, chegava às lojas do Japão.' },
+  { d: 24, m: 3, y: 2005, con: 'PSP', t: 'o PSP chegava aos Estados Unidos.' },
 ]
 
 const FACTS: { con: Con; t: string }[] = [
@@ -52,6 +54,9 @@ const FACTS: { con: Con; t: string }[] = [
   { con: 'GBA', t: 'O primeiro Game Boy Advance não tinha luz na tela: jogar no escuro só com lanterna. O SP resolveu isso em 2003.' },
   { con: 'GBA', t: 'A tela do GBA é mais escura e menos saturada que a de um monitor. Por isso o Arkan tem a opção de cores "como no aparelho".' },
   { con: 'SNES', t: 'O SNES europeu e o japonês têm o mesmo formato; o americano é mais quadrado, em cinza e roxo.' },
+  { con: 'PSP', t: 'Os jogos de PSP vinham no UMD, um disco de 6 cm dentro de uma capinha de plástico. O mesmo formato também trazia filmes.' },
+  { con: 'PSP', t: 'A tela do PSP tem 480 × 272 pixels, já quase em 16:9, numa época em que as TVs ainda eram quadradas.' },
+  { con: 'PSP', t: 'A partir do PSP-2000, dava para ligar o portátil na TV com um cabo e jogar na tela grande, como no Arkan.' },
 ]
 
 export type Trivia = { kicker: string; text: string; con: Con }
