@@ -339,7 +339,9 @@ impl Input {
         let port = free_port(&taken, self.players);
         if self.players > 1 {
             eprintln!("controle {name}: jogador {}", port + 1);
-            if announce {
+            // o jogador 1 não precisa de aviso (o controle do modo Switch conecta logo depois
+            // que o jogo abre, e o aviso aparecia em todo jogo)
+            if announce && port > 0 {
                 self.nav.push(Nav::Joined(port as u8));
             }
         }
