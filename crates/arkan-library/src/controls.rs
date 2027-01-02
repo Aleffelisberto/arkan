@@ -86,6 +86,16 @@ impl Default for Controls {
     }
 }
 
+/// Endereços Bluetooth dos controles GameSir usados no modo Switch, de `<dados>/gamesir.json`
+/// (uma lista de textos). Sem o arquivo, nenhum.
+pub fn gamesir_addresses(data: &Path) -> Vec<String> {
+    let Ok(b) = std::fs::read(data.join("gamesir.json")) else { return Vec::new() };
+    serde_json::from_slice(&b).unwrap_or_else(|e| {
+        eprintln!("gamesir.json ignorado: {e}");
+        Vec::new()
+    })
+}
+
 impl Controls {
     pub fn path(data: &Path) -> PathBuf {
         data.join("controls.json")

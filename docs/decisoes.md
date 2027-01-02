@@ -294,7 +294,10 @@ Registro das decisões tomadas antes do código, para consulta.
   porque mantém a interface própria (página 0xFF7A), que o Pro Controller original não tem, e
   só nele A↔B e X↔Y voltam para a posição (medido no Nova Lite). Os analógicos seguem o Pro
   Controller: uma primeira medida sugeriu o vertical invertido, mas no jogo isso o deixava ao
-  contrário. No Linux o driver
+  contrário. Pelo Bluetooth a interface própria não aparece e o GameSir fica idêntico a um Pro
+  Controller (nome, fabricante e descritor): os botões saíam trocados. Ali vale o endereço
+  Bluetooth, anotado em `gamesir.json` na pasta de dados (`["AA:BB:CC:00:11:22"]`), para um Pro
+  Controller de verdade continuar certo. No Linux o driver
   `hid-nintendo` do kernel já resolve, e o `arkan-pad` não faz nada.
 - **Home do controle e o jogo na janela do app (macOS).** O macOS trata o controle como de
   jogo e usa o Home (e o Capture) para gestos do sistema, como a Central de Controle. O app e o
