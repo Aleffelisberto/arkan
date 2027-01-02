@@ -250,7 +250,10 @@ fn warn_unknown<T>(what: &str, name: &str) -> Option<T> {
 
 impl Input {
     /// `players`: quantos jogadores o console aceita (1 a [`arkan_libretro::PORTS`]).
-    pub fn new(mode: Mode, players: usize, controls: &arkan_library::controls::Controls) -> Self {
+    /// `gamesir`: ver [`arkan_library::controls::gamesir_addresses`].
+    pub fn new(mode: Mode, players: usize, controls: &arkan_library::controls::Controls, gamesir: Vec<String>) -> Self {
+        #[cfg(not(feature = "gamepad"))]
+        let _ = gamesir;
         let keymap = controls
             .keyboard
             .iter()
@@ -279,7 +282,7 @@ impl Input {
             #[cfg(feature = "gamepad")]
             switch: {
                 let (tx, rx) = std::sync::mpsc::channel();
-                arkan_pad::spawn(move |e| {
+                arkan_pad::spawn(gamesir, move |e| {
                     let _ = tx.send(e);
                 });
                 Some(rx)
@@ -781,7 +784,7 @@ mod tests {
     #[test]
     fn select_plus_bumpers_are_state_hotkeys() {
         use gilrs::Button::*;
-        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default());
+        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default(), Vec::new());
         let d = i.dev(DevId::Switch, "teste", false);
         i.pad_button(d, RightTrigger, true, true, false);
         i.pad_button(d, LeftTrigger, true, true, false);
@@ -796,7 +799,7 @@ mod tests {
     #[test]
     fn select_plus_north_is_fullscreen() {
         use gilrs::Button::*;
-        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default());
+        let mut i = Input::new(super::Mode::Digital, 1, &arkan_library::controls::Controls::default(), Vec::new());
         let d = i.dev(DevId::Switch, "teste", false);
         i.pad_button(d, North, true, true, false);
         assert_eq!(i.take_nav(), vec![Nav::Fullscreen]);
@@ -835,7 +838,7 @@ mod tests {
     #[test]
     fn each_pad_plays_its_own_player() {
         use gilrs::Button::*;
-        let mut i = Input::new(super::Mode::Digital, 2, &arkan_library::controls::Controls::default());
+        let mut i = Input::new(super::Mode::Digital, 2, &arkan_library::controls::Controls::default(), Vec::new());
         i.devs.clear();
         let a = i.dev(DevId::Switch, "um", false);
         // o gilrs não cria id de controle sem controle de verdade: o segundo entra direto

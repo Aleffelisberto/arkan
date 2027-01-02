@@ -700,7 +700,7 @@ impl App {
                 a.set_volume(video.game_volume);
                 a
             },
-            input: input::Input::new(mode, players, &arkan_library::controls::Controls::load(&data)),
+            input: input::Input::new(mode, players, &arkan_library::controls::Controls::load(&data), arkan_library::controls::gamesir_addresses(&data)),
             frame_dt: Duration::from_secs_f64(1.0 / av.timing.fps.max(1.0)),
             next_frame: Instant::now(),
             audio_buf: Vec::with_capacity(4096),

@@ -90,9 +90,9 @@ fn name(b: gilrs::Button) -> Option<&'static str> {
 
 /// Lê os controles numa thread própria, para sempre. Sem controle (ou sem suporte no
 /// sistema), só registra e sai: a interface continua com teclado e o que o Chrome vir.
-pub fn spawn() {
+pub fn spawn(gamesir: Vec<String>) {
     // Pro Controller e modo Switch (macOS): o gilrs decodifica errado, o arkan-pad lê certo
-    arkan_pad::spawn(|e| match e {
+    arkan_pad::spawn(gamesir, |e| match e {
         arkan_pad::Event::Button(b, on) => {
             if let Some(n) = name(b) {
                 with(|s| if on { s.pressed.insert(n) } else { s.pressed.remove(n) });

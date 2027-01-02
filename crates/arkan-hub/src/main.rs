@@ -1648,7 +1648,7 @@ fn main() -> Result<()> {
             eprintln!("{e}");
         }
     }
-    pad::spawn();
+    pad::spawn(arkan_library::controls::gamesir_addresses(&data));
     std::thread::Builder::new().name("cheevos-offline".into()).spawn({
         let hub = hub.clone();
         move || send_offline_cheevos(hub)

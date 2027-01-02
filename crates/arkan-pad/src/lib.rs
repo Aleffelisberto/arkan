@@ -109,13 +109,31 @@ pub fn ours(vendor: Option<u16>, product: Option<u16>) -> bool {
 
 /// Lê os controles numa thread própria, para sempre, chamando `f` a cada mudança. Procura de
 /// novo quando o controle é desligado ou trocado de modo.
-pub fn spawn(f: impl FnMut(Event) + Send + 'static) {
+///
+/// `gamesir`: endereços Bluetooth dos GameSir no modo Switch, que por lá não se distinguem de um
+/// Pro Controller (ver `is_gamesir`).
+pub fn spawn(gamesir: Vec<String>, f: impl FnMut(Event) + Send + 'static) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::thread::Builder::new().name("pro-controller".into()).spawn(move || switch::run(f));
+        let _ = std::thread::Builder::new().name("pro-controller".into()).spawn(move || switch::run(&gamesir, f));
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = f;
+    let _ = (gamesir, f);
+}
+
+/// Dois endereços Bluetooth iguais, seja qual for a escrita ("AA:BB:…", "aa-bb-…", "aabb…").
+#[cfg(any(target_os = "macos", test))]
+fn same_address(a: &str, b: &str) -> bool {
+    let hex = |s: &str| s.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    let a = hex(a);
+    a.len() == 12 && a == hex(b)
+}
+
+/// Um controle no modo Switch é GameSir? Pelo USB (cabo ou receptor) ele mantém a interface
+/// própria; pelo Bluetooth ela some e sobra o endereço, que o jogador anota em `gamesir.json`.
+#[cfg(any(target_os = "macos", test))]
+fn is_gamesir(own_interface: bool, serial: Option<&str>, known: &[String]) -> bool {
+    own_interface || serial.is_some_and(|s| known.iter().any(|k| same_address(k, s)))
 }
 
 /// Pede ao macOS que os botões do controle fiquem com o Arkan. Controles que o sistema
@@ -337,7 +355,7 @@ impl Decoder {
 
 #[cfg(target_os = "macos")]
 mod switch {
-    use super::{Cal, Decoder, Event, NINTENDO, PRO_CONTROLLER};
+    use super::{is_gamesir, Cal, Decoder, Event, NINTENDO, PRO_CONTROLLER};
     use std::time::{Duration, Instant};
 
     struct Pad {
@@ -379,12 +397,17 @@ mod switch {
 
     /// O controle, seu nome, se os botões vêm pelo nome do Xbox e se a carga não vale. O GameSir no modo Switch
     /// se apresenta como Pro Controller, mas mantém a interface própria (página 0xFF7A), que
-    /// o Pro Controller da Nintendo não tem.
-    fn open(api: &mut hidapi::HidApi) -> Option<(Pad, String, bool, bool)> {
+    /// o Pro Controller da Nintendo não tem. Pelo Bluetooth essa interface não aparece: vale o
+    /// endereço (`known`).
+    fn open(api: &mut hidapi::HidApi, known: &[String]) -> Option<(Pad, String, bool, bool)> {
         let _ = api.refresh_devices();
         let is_pro = |d: &hidapi::DeviceInfo| d.vendor_id() == NINTENDO && d.product_id() == PRO_CONTROLLER;
         let info = api.device_list().find(|d| is_pro(d) && d.usage_page() == 0x01)?;
-        let gamesir = api.device_list().any(|d| is_pro(d) && d.usage_page() == 0xFF7A);
+        // a interface tem que ser deste controle: com um GameSir no USB e um Pro Controller no
+        // Bluetooth, a de um não vale para o outro
+        let bus = std::mem::discriminant(&info.bus_type());
+        let own = api.device_list().any(|d| is_pro(d) && d.usage_page() == 0xFF7A && std::mem::discriminant(&d.bus_type()) == bus);
+        let gamesir = is_gamesir(own, info.serial_number(), known);
         let name = if gamesir { "GameSir (modo Switch)".to_string() } else { info.product_string().unwrap_or("Pro Controller").to_string() };
         // GameSir pelo USB: a carga que ele manda é fixa (ver `Decoder::no_power`)
         let no_power = gamesir && matches!(info.bus_type(), hidapi::BusType::Usb);
@@ -401,7 +424,7 @@ mod switch {
         [left.unwrap_or_default(), right.unwrap_or_default()]
     }
 
-    pub fn run(mut f: impl FnMut(Event)) {
+    pub fn run(known: &[String], mut f: impl FnMut(Event)) {
         let mut api = match hidapi::HidApi::new() {
             Ok(a) => a,
             Err(_) => return,
@@ -410,7 +433,7 @@ mod switch {
         api.set_open_exclusive(false);
         let mut out = Vec::new();
         loop {
-            let Some((mut pad, name, xbox_labels, no_power)) = open(&mut api) else {
+            let Some((mut pad, name, xbox_labels, no_power)) = open(&mut api, known) else {
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
@@ -521,6 +544,20 @@ mod tests {
         r[8] = (y >> 4) as u8;
         d.feed(&r, &mut out);
         assert!(out.contains(&Event::Axis(Axis::LeftStickY, 1.0)), "{out:?}");
+    }
+
+    #[test]
+    fn gamesir_by_interface_or_address() {
+        let known = vec!["aa-bb-cc-00-11-22".to_string()];
+        // cabo ou receptor: a interface própria basta
+        assert!(is_gamesir(true, None, &[]));
+        // Bluetooth: só o endereço anotado
+        assert!(is_gamesir(false, Some("AA:BB:CC:00:11:22"), &known));
+        assert!(!is_gamesir(false, Some("AA:BB:CC:00:11:23"), &known));
+        assert!(!is_gamesir(false, Some("AA:BB:CC:00:11:22"), &[]));
+        // sem número de série, ou vazio, nunca casa
+        assert!(!is_gamesir(false, None, &known));
+        assert!(!is_gamesir(false, Some(""), &[String::new()]));
     }
 
     #[test]

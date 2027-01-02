@@ -224,7 +224,8 @@ mod pads {
     pub fn spawn(tx: Sender<()>) {
         // Pro Controller e modo Switch no macOS: o gilrs lê errado, o arkan-pad lê pelo HID
         let t = tx.clone();
-        arkan_pad::spawn(move |e| {
+        // só o ⌂ interessa, que não muda de lugar: não precisa saber quais são GameSir
+        arkan_pad::spawn(Vec::new(), move |e| {
             if let arkan_pad::Event::Button(gilrs::Button::Mode, true) = e {
                 let _ = t.send(());
             }
